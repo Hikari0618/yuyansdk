@@ -25,14 +25,22 @@ class InputViewParent @JvmOverloads constructor(context: Context?, attrs: Attrib
      * 用户描述为「打字时下缘被裁」）。它里面装的所有键盘容器（BaseContainer/ConstraintLayout）
      * onMeasure 都钉在 skbHeight 上，所以这里也钉成同一个值，父子必然一致。
      */
+    private var mLastMeasureLog = Int.MIN_VALUE
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val env = EnvironmentSingleton.instance
         val kid = if (childCount > 0) getChildAt(0) else null
-        com.yuyan.inputmethod.util.ImeLog.d(
-            "[parent] spec=${MeasureSpec.toString(heightMeasureSpec)} skbH=${env.skbHeight}" +
-                " measuredBefore=$measuredHeight kids=$childCount" +
-                " kid=${kid?.javaClass?.simpleName}/${kid?.measuredHeight}"
-        )
+        // 只在测量规格/实测高度真的变了时打印：onMeasure 每帧都可能跑，无条件写日志
+        // 等于在主线程做文件 I/O（实测 50 秒 290 行），排查完就没必要继续付这个代价。
+        val logSig = heightMeasureSpec * 31 + (kid?.measuredHeight ?: 0) * 7 + measuredHeight
+        if (logSig != mLastMeasureLog) {
+            mLastMeasureLog = logSig
+            com.yuyan.inputmethod.util.ImeLog.d(
+                "[parent] spec=${MeasureSpec.toString(heightMeasureSpec)} skbH=${env.skbHeight}" +
+                    " measuredBefore=$measuredHeight kids=$childCount" +
+                    " kid=${kid?.javaClass?.simpleName}/${kid?.measuredHeight}"
+            )
+        }
         if (env.skbHeight > 0) {
             super.onMeasure(
                 MeasureSpec.makeMeasureSpec(env.skbWidth, MeasureSpec.EXACTLY),

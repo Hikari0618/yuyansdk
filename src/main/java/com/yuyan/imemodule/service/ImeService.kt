@@ -202,6 +202,11 @@ class ImeService : InputMethodService() {
         }
         if (isSoftKeyboard && ::mInputView.isInitialized)mInputView.onStartInputView(editorInfo, restarting)
         super.onStartInputView(editorInfo, restarting)
+        // App 收到 insets 后会自己改窗口大小，屏幕可用区随之变化；等它稳定再补算一次，
+        // 避免第一帧算出来的键盘顶边被 App 的 resize 覆盖成旧值（偶发「输入框不抬起」）。
+        if (isSoftKeyboard && ::mInputView.isInitialized) {
+            mInputView.postDelayed({ requestInsetsUpdate() }, 120)
+        }
     }
 
     override fun onDestroy() {
@@ -357,7 +362,43 @@ class ImeService : InputMethodService() {
     fun onGeometryApplied() {
         if (!::mInputView.isInitialized) return
         applyInputViewHeight(mInputView)
+        requestInsetsUpdate()
+    }
+
+    /**
+     * 强制重新派发一次 insets。
+     *
+     * onComputeInsets 只在输入框架的视图树走布局时被回调；只改内容高度（例如待编辑区
+     * 出现、候选行出现）而窗口尺寸没变时，框架可能不会再算一次，App 就拿着旧值 ——
+     * 「有时候输入框不跟着键盘抬高」就是这么来的。requestLayout 会触发一次 traversal，
+     * ViewTreeObserver 随即回调 onComputeInsets。
+     */
+    fun requestInsetsUpdate() {
+        if (!::mInputView.isInitialized) return
+        mInputView.requestLayout()
         if (isInputViewShown) updateInputViewShown()
+    }
+
+    /** 键盘应有的完整高度（设计高度），视图还没测量时给 insets 兜底。 */
+    private fun designKeyboardHeight(): Int {
+        val env = EnvironmentSingleton.instance
+        return env.skbHeight + env.heightForCandidatesArea +
+            env.heightForKeyboardMove + env.systemNavbarWindowsBottom
+    }
+
+    /**
+     * insets 用的悬浮模式判断：以「布局实际采用的值」为准，与 applyInputViewHeight 同源。
+     *
+     * 之前这里读的是 `env.keyboardModeFloat`（按当前屏幕方向现读偏好），而窗口高度和
+     * 布局是按 `InputView.isFloatLayout`（建布局那一刻的模式）决定的。两者不同步时
+     * ——刚切悬浮、横竖屏切换后 env 还落后一步、或者偏好写进了另一方向那一套 ——
+     * 就会出现「窗口是整屏悬浮的，insets 却按非悬浮报键盘顶边」，App 于是把内容
+     * 抬起来一整块键盘的高度（同花顺里看到的「悬浮模式也会上调」）。
+     */
+    private fun floatModeForInsets(): Boolean {
+        val env = EnvironmentSingleton.instance
+        if (pendingGeometryRebuild) return env.floatModeNow
+        return if (::mInputView.isInitialized) mInputView.isFloatLayout else env.floatModeNow
     }
 
     private fun applyInputViewHeight(view: View) {
@@ -427,9 +468,14 @@ class ImeService : InputMethodService() {
         else intArrayOf(0, 0)
         outInsets.apply {
             if(isSoftKeyboard || !isHardwareKeyboard){
-                if(EnvironmentSingleton.instance.keyboardModeFloat) {
-                    contentTopInsets = EnvironmentSingleton.instance.mScreenHeight
-                    visibleTopInsets = EnvironmentSingleton.instance.mScreenHeight
+                if(floatModeForInsets()) {
+                    // 悬浮模式：键盘浮在 App 上面，App 不该被顶起来 —— 报「无遮挡」。
+                    // 用窗口高度（MATCH_PARENT，见 applyInputViewHeight）而不是 mScreenHeight：
+                    // 分屏/挖孔屏上两者不一定相等，报小了就等于告诉 App「键盘盖住了底下这一截」。
+                    val noObstruction = if (::mInputView.isInitialized && mInputView.height > 0)
+                        mInputView.height else EnvironmentSingleton.instance.mScreenHeight
+                    contentTopInsets = noObstruction
+                    visibleTopInsets = noObstruction
                     touchableInsets = Insets.TOUCHABLE_INSETS_REGION
                     // 浮键盘：窗口是整屏的（可拖到任意位置），触摸区必须只圈 mSkbRoot
                     // （键盘本体+候选栏，窗口内坐标）——之前圈整个输入视图等于全屏认领触摸，
@@ -449,32 +495,41 @@ class ImeService : InputMethodService() {
                     touchableInsets = Insets.TOUCHABLE_INSETS_REGION
                     touchableRegion.setEmpty()
                 } else {
-                    // 全部用「窗口内相对坐标」：TOUCHABLE_INSETS_REGION 的坐标是窗口内的，
-                    // 用屏幕坐标（getLocationOnScreen）会把 region 顶抬高一个窗口偏移
-                    // （窗口收缩后正好把键盘上半划出触摸区 → 一半穿透）。
-                    val wloc = IntArray(2)
-                    if (::mInputView.isInitialized) mInputView.getLocationInWindow(wloc)
-                    val kbLoc = IntArray(2)
-                    if (::mInputView.isInitialized) mInputView.mSkbRoot.getLocationInWindow(kbLoc)
-                    val kbW = if (::mInputView.isInitialized) mInputView.mSkbRoot.width else 0
-                    val kbH = if (::mInputView.isInitialized) mInputView.mSkbRoot.height else 0
-                    // contentTopInsets 决定 App 的输入框贴在哪：用键盘本体（mSkbRoot）
-                    // 的窗口 y，输入框贴键盘实际顶边，候选栏/待编辑区浮在它上方。
-                    contentTopInsets = kbLoc[1]
-                    // 触摸区：窗口高度固定（wrap_content 原行为，含全面屏底部条），窗口比
-                    // 内容高时（顶部空带/底部条），用精确 REGION 只圈「键盘本体+底条」：
-                    // region 之外不认领触摸 → 无死区，键盘全可点。候选栏（待编辑区）在
-                    // mSkbRoot 内部，一起被圈住。
+                    // contentTopInsets 决定 App 的输入框贴在哪：用键盘根在窗口里的 y。
+                    //
+                    // 同文的做法是「整屏窗口 + 每帧拿 keyboardView 的 y 报 insets」，
+                    // 语燕的窗口是 wrap_content（顶边就是键盘顶边），所以两者等价 —— 但
+                    // getLocationInWindow 要等一次布局才更新，键盘高度刚变的那一帧可能还
+                    // 是旧值；若之后窗口尺寸没再变，就不会有新的 traversal，App 会一直拿
+                    // 着旧的 insets 停在原地（用户反馈的「有时候输入框不跟着抬高」）。
+                    // 改用布局坐标 top/height（相对父容器，输入视图就是窗口内容，坐标即窗口坐标），
+                    // 未测量时按设计高度兜底，任何一帧都能给出合理值。
+                    val root = if (::mInputView.isInitialized) mInputView.mSkbRoot else null
+                    val kbTop = when {
+                        root != null && root.height > 0 -> root.top
+                        ::mInputView.isInitialized && mInputView.height > 0 ->
+                            (mInputView.height - designKeyboardHeight()).coerceAtLeast(0)
+                        else -> 0
+                    }
+                    contentTopInsets = kbTop
+                    // visibleTopInsets 必须一起给：adjustPan、getWindowVisibleDisplayFrame、
+                    // WebView 这类消费者只看可见 insets，留 0 会被当成「键盘盖满整屏」。
+                    visibleTopInsets = kbTop
                     touchableInsets = Insets.TOUCHABLE_INSETS_REGION
-                    touchableRegion.set(kbLoc[0], kbLoc[1], kbLoc[0] + kbW, kbLoc[1] + kbH)
+                    if (root != null) {
+                        touchableRegion.set(root.left, root.top, root.right, root.bottom)
+                    } else {
+                        touchableRegion.setEmpty()
+                    }
                     // 常用语编辑器挂在键盘上方，必须一起圈进来（否则点它穿透到下面的 App）
                     unionAddPhrasesRegion(touchableRegion)
                     val dm = resources.displayMetrics
                     com.yuyan.inputmethod.util.ImeLog.d(
                         "[display] w=${dm.widthPixels} h=${dm.heightPixels} density=${dm.density} " +
                             "orientation=${resources.configuration.orientation} " +
-                            "inputView=${wloc[0]},${wloc[1]},${wloc[0] + mInputView.width},${wloc[1] + mInputView.height} " +
-                            "skbRoot=${kbLoc[0]},${kbLoc[1]},${kbLoc[0] + kbW},${kbLoc[1] + kbH} " +
+                            "inputView=0,0,${mInputView.width},${mInputView.height} " +
+                            "skbRoot=${root?.left},${root?.top},${root?.right},${root?.bottom} " +
+                            "contentTop=$kbTop " +
                             (if (::mInputView.isInitialized) mInputView.mSkbCandidatesBarView.debugSize() else "")
                     )
                 }
@@ -486,7 +541,7 @@ class ImeService : InputMethodService() {
             }
         }
         com.yuyan.inputmethod.util.ImeLog.d(
-            "[insets] x=$x y=$y contentTop=${outInsets.contentTopInsets} visibleTop=${outInsets.visibleTopInsets} screenH=${EnvironmentSingleton.instance.mScreenHeight} touch=${outInsets.touchableInsets} region=${outInsets.touchableRegion.bounds.left},${outInsets.touchableRegion.bounds.top},${outInsets.touchableRegion.bounds.right},${outInsets.touchableRegion.bounds.bottom}"
+            "[insets] float=${floatModeForInsets()} shown=$isInputViewShown winH=${if (::mInputView.isInitialized) mInputView.height else -1} x=$x y=$y contentTop=${outInsets.contentTopInsets} visibleTop=${outInsets.visibleTopInsets} screenH=${EnvironmentSingleton.instance.mScreenHeight} touch=${outInsets.touchableInsets} region=${outInsets.touchableRegion.bounds.left},${outInsets.touchableRegion.bounds.top},${outInsets.touchableRegion.bounds.right},${outInsets.touchableRegion.bounds.bottom}"
         )
     }
 
@@ -516,6 +571,9 @@ class ImeService : InputMethodService() {
         if (isSoftKeyboard && ::mInputView.isInitialized) mInputView.onWindowShown()
         // 浮键盘开关可能在两次 startInput 之间被切换，每次显示窗口时重新定高
         if (isSoftKeyboard && ::mInputView.isInitialized) applyInputViewHeight(mInputView)
+        // 窗口显示这一帧 onComputeInsets 可能还在「键盘未显示」分支（contentTop=屏幕高），
+        // 之后若窗口尺寸没变就不会再有 traversal —— 补一次强制重算，App 才会跟着抬起。
+        if (isSoftKeyboard && ::mInputView.isInitialized) mInputView.post { requestInsetsUpdate() }
         super.onWindowShown()
     }
 

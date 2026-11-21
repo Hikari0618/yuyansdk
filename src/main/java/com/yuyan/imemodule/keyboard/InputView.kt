@@ -244,6 +244,9 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
             rootLayoutLogged = true
             mSkbRoot.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or2, ob ->
                 if (b - t != ob - ot || r - l != or2 - ol) {
+                    // 键盘根高度/位置变了 → App 的可用区要跟着变。窗口尺寸没变时框架不会
+                    // 主动重算 insets，这里补一次（放到下一帧，别在布局途中 requestLayout）。
+                    post { service.requestInsetsUpdate() }
                     val ivP = IntArray(2).also { (parent as? View)?.getLocationInWindow(it) }
                     val rP = IntArray(2).also { mSkbRoot.getLocationInWindow(it) }
                     val cC = IntArray(2).also { mInputKeyboardContainer.getLocationInWindow(it) }
