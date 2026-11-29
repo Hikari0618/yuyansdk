@@ -2,7 +2,11 @@ package com.yuyan.imemodule.keyboard
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.view.KeyEvent
@@ -19,6 +23,7 @@ import android.widget.LinearLayout
 import android.widget.RelativeLayout
 import androidx.core.graphics.drawable.toDrawable
 import androidx.core.graphics.scale
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -86,6 +91,58 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
      */
     var isFloatLayout: Boolean = false
         private set
+
+    /** 悬浮键盘尺寸拖拽的虚线预览框（输入视图坐标）；null = 不画。 */
+    var floatScalePreview: Rect? = null
+        set(value) {
+            field = value
+            postInvalidateOnAnimation()
+        }
+
+    private val mPreviewDensity = resources.displayMetrics.density
+    private val mPreviewStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * mPreviewDensity
+        color = 0xCC33B5E5.toInt()
+        pathEffect = DashPathEffect(floatArrayOf(6f * mPreviewDensity, 4f * mPreviewDensity), 0f)
+    }
+    private val mPreviewFill = Paint().apply { color = 0x1A33B5E5 }
+
+    /** 拖动中由 dispatchDraw 绘制的把手（输入视图坐标）；null = 不画。 */
+    private var mScaleHandleRect: Rect? = null
+    private val mScaleHandleBg by lazy { ContextCompat.getDrawable(context, R.drawable.float_scale_handle_bg) }
+    private val mScaleHandleIcon by lazy { ContextCompat.getDrawable(context, R.drawable.ic_float_scale) }
+
+    fun setFloatScaleHandle(rect: Rect?) {
+        mScaleHandleRect = rect
+        postInvalidateOnAnimation()
+    }
+
+    /**
+     * 预览框画在「所有子 View 之后」：作为子 View 加进来的话会被 InputView 的
+     * clipToPadding / clipChildren 裁在键盘的右缘、下缘（用户实测只能往左/上扩）。
+     * 拖动中的把手同理，也用自绘。
+     */
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        val r = floatScalePreview
+        if (r != null) {
+            canvas.drawRect(r, mPreviewFill)
+            canvas.drawRect(r, mPreviewStroke)
+        }
+        val hr = mScaleHandleRect ?: return
+        mScaleHandleBg?.let {
+            it.alpha = 178
+            it.bounds = hr
+            it.draw(canvas)
+        }
+        mScaleHandleIcon?.let {
+            val pad = (8 * mPreviewDensity).toInt()
+            it.alpha = 178
+            it.bounds = Rect(hr.left + pad, hr.top + pad, hr.right - pad, hr.bottom - pad)
+            it.draw(canvas)
+        }
+    }
     var mSkbCandidatesBarView: CandidatesBar
     private var mHoderLayoutLeft: LinearLayout
     private var mHoderLayoutRight: LinearLayout

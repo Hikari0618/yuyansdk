@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 悬浮键盘尺寸拖拽：拖动中的目标矩形预览（虚线框） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="#1A33B5E5" />
+    <stroke
+        android:width="2dp"
+        android:color="#CC33B5E5"
+        android:dashWidth="8dp"
+        android:dashGap="6dp" />
+    <corners android:radius="8dp" />
+</shape>

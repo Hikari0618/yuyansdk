@@ -36,6 +36,9 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         val candidatesHeightRatioLandscape = float("candidates_height_ratio_landscape", 0.06f)     //候选词栏高度比例:横屏
         val keyboardModeFloat = bool("keyboard_mode_float", false)     // 悬浮模式
         val keyboardModeFloatLandscape = bool("keyboard_mode_float_landscape", false)// 悬浮模式:横屏
+        // 悬浮键盘尺寸：键盘宽 / 屏幕短边。0.75 = 历史默认值（见 EnvironmentSingleton.initData）
+        val floatKbSizeRatio = float("float_kb_size_ratio", 0.75f)
+        val floatKbSizeRatioLandscape = float("float_kb_size_ratio_landscape", 0.75f)
         val keyboardBottomPaddingFloat = int("keyboard_padding_bottom", DevicesUtils.dip2px(100))     //竖屏悬浮模式底边距
         val keyboardRightPaddingFloat = int("keyboard_padding_right", DevicesUtils.dip2px(20))     //竖屏悬浮模式右边距
         val keyboardBottomPaddingLandscapeFloat = int("keyboard_padding_bottom_landscape", DevicesUtils.dip2px(50))     //横屏悬浮模式底边距

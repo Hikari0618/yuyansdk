@@ -27,6 +27,9 @@ class EnvironmentSingleton private constructor() {
         private set
     var skbHeight = 0 // 键盘按键区高度
         private set
+    /** 当前模式「默认尺寸」（重置后）的按键区高度：圆角等比例缩放的基准 */
+    var baseSkbHeight = 1
+        private set
     var holderWidth = 0 // 单手模式下键盘占位区域宽度
         private set
     var heightForCandidatesArea = 0 // 候选词区域的高度
@@ -89,16 +92,20 @@ class EnvironmentSingleton private constructor() {
         // 悬浮模式：按「当前 resources.configuration」读，而不是按可能落后的 isLandscape
         // （见 floatModeNow 注释：读错那一套偏好会导致布局/拖动两套 padding 混用）
         val floatNow = floatModeNow
+        // 悬浮键盘尺寸缩放系数：只作用于按键区（skbWidth/skbHeight），
+        // 候选/待编辑区仍按未缩放的 screenHeightVertical 算 —— 键盘缩小时候选区不跟着缩。
+        var floatScale = 1f
         var screenWidthVertical = mScreenWidth
         var screenHeightVertical = mScreenHeight
         if(floatNow){
             screenWidthVertical = (min(dm.widthPixels, dm.heightPixels) * 3f / 4).toInt()
             screenHeightVertical = (max(dm.widthPixels, dm.heightPixels) * 3f / 4).toInt()
+            floatScale = floatKbSizeRatio / FLOAT_KB_SIZE_RATIO_DEFAULT
         }
         val oneHandedMod = AppPrefs.getInstance().keyboardSetting.oneHandedModSwitch.getValue()
         // 键盘占位宽度（用于单手模式），值是相对于竖屏宽度，横屏高度。
         holderWidth = if (oneHandedMod) (screenWidthVertical * 0.2f).toInt() else 0
-        skbWidth = screenWidthVertical - holderWidth
+        skbWidth = (screenWidthVertical * floatScale).toInt() - holderWidth
         inputAreaWidth = skbWidth
         var candidatesHeightRatio = AppPrefs.getInstance().internal.candidatesHeightRatio.getValue()
         // 按键 + 后续高度，值是相对于竖屏宽度，横屏高度。
@@ -110,7 +117,10 @@ class EnvironmentSingleton private constructor() {
         } else {
             keyboardHeightRatio = AppPrefs.getInstance().internal.keyboardHeightRatio.getValue()
         }
-        skbHeight = (screenHeightVertical * keyboardHeightRatio).toInt()
+        skbHeight = (screenHeightVertical * keyboardHeightRatio * floatScale).toInt()
+        // 圆角缩放基准：同一模式下「默认键盘高度比例」算出的键区高度（0.3 竖屏 / 0.5 横屏非悬浮）
+        val defaultHeightRatio = if (isLandscape && !floatNow) 0.5f else 0.3f
+        baseSkbHeight = (screenHeightVertical * defaultHeightRatio).toInt().coerceAtLeast(1)
         heightForcomposing = (screenHeightVertical * candidatesHeightRatio *
                 AppPrefs.getInstance().keyboardSetting.candidateTextSize.getValue() / 100f).toInt()
         heightForCandidates = (heightForcomposing * 1.9).toInt()
@@ -169,6 +179,29 @@ class EnvironmentSingleton private constructor() {
             else AppPrefs.getInstance().internal.keyboardModeFloat.setValue(isFloatMode)
         }
 
+    /** 悬浮键盘尺寸比例（键盘宽 / 屏幕短边），按当前真实方向读写，带上下限校验。 */
+    var floatKbSizeRatio: Float
+        get() {
+            val ctx = imeContext ?: Launcher.instance.context
+            val cfg = ctx.resources.configuration
+            val land = cfg.screenWidthDp > cfg.screenHeightDp
+            val pref = if (land) AppPrefs.getInstance().internal.floatKbSizeRatioLandscape
+            else AppPrefs.getInstance().internal.floatKbSizeRatio
+            val v = pref.getValue()
+            // 脏值（0 / NaN / 越界）会让 skbWidth=0 → 键盘 0×0，读时一律夹回合法区间
+            return if (v.isFinite()) v.coerceIn(FLOAT_KB_SIZE_RATIO_MIN, FLOAT_KB_SIZE_RATIO_MAX)
+            else FLOAT_KB_SIZE_RATIO_DEFAULT
+        }
+        set(value) {
+            val ctx = imeContext ?: Launcher.instance.context
+            val cfg = ctx.resources.configuration
+            val land = cfg.screenWidthDp > cfg.screenHeightDp
+            val v = if (value.isFinite()) value.coerceIn(FLOAT_KB_SIZE_RATIO_MIN, FLOAT_KB_SIZE_RATIO_MAX)
+            else FLOAT_KB_SIZE_RATIO_DEFAULT
+            if (land) AppPrefs.getInstance().internal.floatKbSizeRatioLandscape.setValue(v)
+            else AppPrefs.getInstance().internal.floatKbSizeRatio.setValue(v)
+        }
+
     val skbAreaHeight:Int
         get() = instance.inputAreaHeight + if(!instance.keyboardModeFloat) {
             AppPrefs.getInstance().internal.keyboardBottomPadding.getValue() + instance.systemNavbarWindowsBottom +
@@ -179,6 +212,13 @@ class EnvironmentSingleton private constructor() {
         get() = if(!instance.keyboardModeFloat) (instance.inputAreaWidth - instance.skbWidth)/2 else 0
 
     companion object {
+        /** 悬浮键盘尺寸比例：0.75 = 历史默认（键盘宽 = 屏幕短边 × 0.75） */
+        const val FLOAT_KB_SIZE_RATIO_DEFAULT = 0.75f
+        /** 再小键位就挤不下（搜狗的竖屏最小宽是 0.7 屏宽，这里按短边保守取 0.40） */
+        const val FLOAT_KB_SIZE_RATIO_MIN = 0.40f
+        /** 上限 1.2×短边（横屏约 80% 屏宽），再宽键位拉伸比例失真 */
+        const val FLOAT_KB_SIZE_RATIO_MAX = 1.20f
+
         // 22 个可变字段的全局单例：原来 get() 里 `if (null == mInstance)` 没有任何同步，
         // 主线程与键盘线程首次并发访问会各造一个实例，之后 initData 算出两套尺寸，
         // 表现为键盘高度跳变。这里用 @Volatile + 双重检查保证只初始化一次。

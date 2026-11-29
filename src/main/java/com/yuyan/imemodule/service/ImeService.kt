@@ -2,6 +2,7 @@ package com.yuyan.imemodule.service
 
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.SystemClock
 import android.text.InputType
 import android.view.KeyCharacterMap
@@ -88,6 +89,14 @@ class ImeService : InputMethodService() {
         super.onCreate()
         // IME 侧 initData() 统一用服务上下文算几何（见 EnvironmentSingleton.imeContext 注释）
         EnvironmentSingleton.instance.imeContext = this
+        // 启动打一行版本：排查「装了新包没变化」时先看这一行对不对得上
+        try {
+            val pi = packageManager.getPackageInfo(packageName, 0)
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else pi.versionCode.toLong()
+            com.yuyan.inputmethod.util.ImeLog.d("[app] 启动版本 ${pi.versionName} ($code)")
+        } catch (t: Throwable) {
+            com.yuyan.inputmethod.util.ImeLog.d("[app] 读取版本失败: $t")
+        }
         addOnChangedListener(onThemeChangeListener)
         clipboardUpdateContent.registerOnChangeListener(clipboardUpdateContentListener)
         getInstance().internal.clipboardUpdateTime.registerOnChangeListener(clipboardUpdateTimeListener)

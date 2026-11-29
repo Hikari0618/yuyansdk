@@ -41,6 +41,7 @@ open class TextKeyboard(context: Context?) : BaseKeyboardView(context){
     private var isKeyBorder = false // 启用按键边框
     protected lateinit var mActiveTheme: Theme
     private var keyRadius = 0
+    private var mLastKeyShapeLog = ""
     private var keyboardFontBold = false
     private var keyboardSymbol = false
     private var keyboardMnemonic = false
@@ -146,6 +147,16 @@ open class TextKeyboard(context: Context?) : BaseKeyboardView(context){
             val env = instance
             mNormalKeyTextSize = env.keyTextSize
             mNormalKeyTextSizeSmall = env.keyTextSmallSize
+            // 圆角换算埋点：尺寸/设置变化时打一行，方便核对比例
+            val shapeSig = "${env.skbHeight}/${env.baseSkbHeight}/$keyRadius"
+            if (shapeSig != mLastKeyShapeLog) {
+                mLastKeyShapeLog = shapeSig
+                val r = env.skbHeight.toFloat() / env.baseSkbHeight.toFloat()
+                com.yuyan.inputmethod.util.ImeLog.d(
+                    "[key] skbH=${env.skbHeight} base=${env.baseSkbHeight} ratio=$r" +
+                        " radiusBase=$keyRadius radiusDraw=${keyRadius * r}"
+                )
+            }
             val keyXMargin = mSoftKeyboard!!.keyXMargin
             val keyYMargin = if(skbStyleMode == SkbStyleMode.Google && InputModeSwitcher.isQwert) mSoftKeyboard!!.keyYMargin * 1.5
                 else mSoftKeyboard!!.keyYMargin
@@ -175,7 +186,9 @@ open class TextKeyboard(context: Context?) : BaseKeyboardView(context){
     private fun drawSoftKey(canvas: Canvas, softKey: SoftKey, keyXMargin: Int, keyYMargin: Int) {
         val bg = GradientDrawable()
         bg.shape = GradientDrawable.RECTANGLE
-        bg.cornerRadius = keyRadius.toFloat() // 设置圆角半径
+        // 圆角按「当前键区 / 默认键区」等比缩放：默认尺寸下等于主题设置值，缩小后不再显圆
+        val sizeRatio = instance.skbHeight.toFloat() / instance.baseSkbHeight.toFloat()
+        bg.cornerRadius = com.yuyan.imemodule.utils.KeyShape.radius(keyRadius, sizeRatio)
         bg.setBounds(softKey.mLeft + keyXMargin, softKey.mTop + keyYMargin, softKey.mRight - keyXMargin, softKey.mBottom - keyYMargin)
         if (softKey.pressed || (mService?.hasSelection == true && softKey.code == InputModeSwitcher.USER_KEYCODE_SELECT_MODE)) {
             bg.setColor(mActiveTheme.keyPressHighlightColor)

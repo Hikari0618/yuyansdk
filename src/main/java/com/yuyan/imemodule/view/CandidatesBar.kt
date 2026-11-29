@@ -42,6 +42,8 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import splitties.dimensions.dp
+import kotlin.math.abs
+import kotlin.math.ceil
 
 /**
  * 候选词集装箱
@@ -58,6 +60,11 @@ class CandidatesBar(context: Context?, attrs: AttributeSet?) : RelativeLayout(co
     private var mCaretAfterSep = false // 光标停在分隔符后面（刚按过分词键 / 点在分隔符右侧）
     private var mCaretBaseText = ""   // 设置光标时的组合串，串一变标记作废
     private var mComposingExpanded = false  // 待编辑区是否已放大（点击定位后放大，上屏恢复）
+    // 待编辑区横向滚动：长串输入时点击定位后能拖动查看/修改后面的字母
+    private var mComposingDownX = 0f
+    private var mComposingDownScroll = 0
+    private var mComposingDragging = false
+    private val mTouchSlop by lazy { android.view.ViewConfiguration.get(context!!).scaledTouchSlop }
     private lateinit var mRVCandidates: RecyclerView    //候选词列表
     private lateinit var mIvMenuSetting: ImageView
     /** 悬浮模式下允许把左上角菜单键当拖动把手（底部小横条贴到屏幕最下会被系统手势条抢占，
@@ -90,14 +97,11 @@ class CandidatesBar(context: Context?, attrs: AttributeSet?) : RelativeLayout(co
             mComposingView = TextView(context).apply {
                 includeFontPadding = false
                 setPadding(dp(10), 0, dp(10), 0)
-                // 点击待编辑区里的字母 → 光标移到该字母后面（方便改前面的错字）
-                setOnTouchListener { v, event ->
-                    if (event.action == android.view.MotionEvent.ACTION_UP) {
-                        moveCaretByTouch(event.x, event.y)
-                        v.performClick()
-                    }
-                    true
-                }
+                // 长串输入时允许横向滚动：否则后面的字母被裁掉，点不到也改不了
+                isSingleLine = true
+                setHorizontallyScrolling(true)
+                // 拖动 = 横向滚动；点按 = 把光标移到该字母后面
+                setOnTouchListener { v, event -> onComposingTouch(v as TextView, event) }
             }
             candidatesData = LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
@@ -485,6 +489,9 @@ class CandidatesBar(context: Context?, attrs: AttributeSet?) : RelativeLayout(co
         if (raw.isEmpty()) setComposingExpanded(false)
         if (mCaretPos < 0 || raw.isEmpty()) {
             mComposingView.text = raw
+            // 没设光标时：长串自动滚到末尾（正在输入的字母才看得见），清空时回到开头
+            if (raw.isEmpty()) mComposingView.scrollTo(0, 0)
+            else mComposingView.post { mComposingView.scrollTo(maxComposingScroll(), 0) }
             return
         }
         // mCaretPos 是「ASCII 字母数」，映射回显示串：先跳过已上屏的中文前缀
@@ -502,6 +509,8 @@ class CandidatesBar(context: Context?, attrs: AttributeSet?) : RelativeLayout(co
             while (idx < raw.length && raw[idx].code <= 0xFF && !isAsciiLetter(raw[idx])) idx++
         }
         mComposingView.text = raw.substring(0, idx) + "|" + raw.substring(idx)
+        // 光标定位/文本变化后，把光标滚进可见区域
+        scrollComposingToCaret()
     }
 
     /** 参与引擎输入串计数、也参与界面计数的字符：ASCII 且非音节分隔符 */
@@ -545,6 +554,66 @@ class CandidatesBar(context: Context?, attrs: AttributeSet?) : RelativeLayout(co
         return idx
     }
 
+    /** 待编辑区触摸：拖动 = 横向滚动（跟候选栏一样），点按 = 光标移到该字母后面 */
+    private fun onComposingTouch(tv: TextView, event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                mComposingDownX = event.x
+                mComposingDownScroll = tv.scrollX
+                mComposingDragging = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - mComposingDownX
+                if (!mComposingDragging && abs(dx) > mTouchSlop) mComposingDragging = true
+                if (mComposingDragging) {
+                    tv.scrollTo((mComposingDownScroll - dx).toInt().coerceIn(0, maxComposingScroll()), 0)
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (mComposingDragging) {
+                    mComposingDragging = false
+                } else {
+                    moveCaretByTouch(event.x, event.y)
+                    tv.performClick()
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> mComposingDragging = false
+        }
+        return true
+    }
+
+    /** 待编辑区可横向滚动的最大距离（文本宽度 - 可用宽度） */
+    private fun maxComposingScroll(): Int {
+        if (!::mComposingView.isInitialized) return 0
+        val lay = mComposingView.layout ?: return 0
+        val textW = ceil(lay.getLineWidth(0)).toInt()
+        val avail = mComposingView.width - mComposingView.paddingLeft - mComposingView.paddingRight
+        return (textW - avail).coerceAtLeast(0)
+    }
+
+    /** 把光标标记滚进可见区域（长串或放大后尤其需要，否则看不到正在改的位置） */
+    private fun scrollComposingToCaret() {
+        if (!::mComposingView.isInitialized) return
+        mComposingView.post {
+            val tv = mComposingView
+            val lay = tv.layout ?: return@post
+            val shown = tv.text?.toString() ?: return@post
+            val marker = shown.indexOf('|')
+            if (marker < 0) return@post
+            val x = lay.getPrimaryHorizontal(marker)
+            val avail = tv.width - tv.paddingLeft - tv.paddingRight
+            if (avail <= 0) return@post
+            val edge = dp(24).toFloat()
+            val cur = tv.scrollX
+            val target = when {
+                x < cur + edge -> (x - edge).toInt()
+                x > cur + avail - edge -> (x - avail + edge).toInt()
+                else -> cur
+            }
+            tv.scrollTo(target.coerceIn(0, maxComposingScroll()), 0)
+        }
+    }
+
     /** 点击待编辑区某个字母：把组合区光标移到该字母后面 */
     private fun moveCaretByTouch(x: Float, y: Float) {
         val raw = DecodingInfo.composingStrForDisplay
@@ -552,8 +621,8 @@ class CandidatesBar(context: Context?, attrs: AttributeSet?) : RelativeLayout(co
         val lay: android.text.Layout? = mComposingView.layout
         if (lay == null) return
         val shown = mComposingView.text?.toString() ?: return
-        // Layout 不含 padding，坐标要先扣掉内边距
-        val px = x - mComposingView.paddingLeft
+        // Layout 不含 padding，坐标要先扣掉内边距；横向滚动后还要加回 scrollX
+        val px = x - mComposingView.paddingLeft + mComposingView.scrollX
         val py = y - mComposingView.paddingTop
         var off = lay.getOffsetForHorizontal(lay.getLineForVertical(py.toInt()), px)
         // 减掉自己插的光标标记
