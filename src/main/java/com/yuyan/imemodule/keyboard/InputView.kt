@@ -155,6 +155,12 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
     private var mFullDisplayKeyboardBar: FullDisplayKeyboardBar? = null
     var hasSelection = false
     var hasSelectionAll = false
+    /** 输入 @ 后弹出的邮箱域名联想（点候选直接补全域名） */
+    private var mEmailDomainsActive = false
+    private val EMAIL_DOMAINS = listOf(
+        "qq.com", "163.com", "126.com", "gmail.com",
+        "outlook.com", "foxmail.com", "sina.com", "icloud.com"
+    )
     // 记录删除内容
     private val textBeforeCursors = StringQueue(50)
 
@@ -630,6 +636,10 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
 
     override fun responseLongKeyEvent(result: Pair<PopupMenuMode, String>) {
         val (mode, value) = result
+        // 松手时 dismissPreview 会补发一次空事件（triggerFocused 已没有内容），
+        // 那不是按键 —— 之前它把刚弹出的 @ 邮箱联想顺手清掉了（用户：一松手就消失）
+        if (mode == PopupMenuMode.None && value.isEmpty()) return
+        cancelEmailSuggestion()
         // "/" 和 "`" 在中文模式下要送进引擎（万象命令前缀 / 输入中反查引导符），
         // 此时绝不能先自动选词：否则「lk 上滑 /」会先把 lk 的候选上屏，
         // 用户就打不出 lk/mm 这类间接辅助（同文输入法下正常，差别就在这里）
@@ -672,6 +682,7 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
     }
 
     override fun responseKeyEvent(sKey: SoftKey) {
+        cancelEmailSuggestion()
         val keyCode = sKey.code
         if(sKey.isUserDefKey)processUserDefKey(keyCode, sKey.keyLabel)
         else if(sKey.isUniStrKey){
@@ -682,6 +693,13 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
             sKey.label.takeIf(String::isNotEmpty)?.let {
                 if (SymbolPreset.containsKey(it)) commitPairSymbol(it) else commitText(it)
             }
+        } else if (InputModeSwitcher.isNumberSkb &&
+            (keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 ||
+                keyCode == KeyEvent.KEYCODE_AT || keyCode == KeyEvent.KEYCODE_PERIOD) &&
+            sKey.keyLabel.isNotEmpty()) {
+            // 数字键盘：数字/小数点/@ 用文本提交（远控类应用只转发文本，sendKeyEvent 会被丢掉）。
+            // 只对数字键盘生效 —— 九键的 1~9 是拼音键位，必须继续走引擎。
+            commitText(sKey.keyLabel)
         } else {
             // 九键/笔画：内置方案是「大写键位码」，强制大写。
             // 乱序17 要看绑的是不是内置方案：内置 double_pinyin_ls17 的 prism 是大写，
@@ -715,6 +733,7 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
     }
 
     fun processKeyUp(event: KeyEvent): Boolean {
+        cancelEmailSuggestion()
         if(event.isSystem) return processSystemKeys(event)
         else if(isFunctionKey(event.keyCode)){
             processFunctionKey(event)
@@ -728,6 +747,15 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
             else -> processEnglishKey(event)
         }
 //        return if(appPrefs.input.abcSearchEnglishCell.getValue() || InputModeSwitcherManager.isChinese)processInput(event) else processEnglishKey(event)
+    }
+
+    /** 某些键码用 KeyCharacterMap 取不到字符（返回 0）时的兜底 */
+    private fun charForKeyCode(keyCode: Int): String = when (keyCode) {
+        KeyEvent.KEYCODE_AT -> "@"
+        KeyEvent.KEYCODE_PERIOD -> "."
+        KeyEvent.KEYCODE_STAR -> "*"
+        KeyEvent.KEYCODE_POUND -> "#"
+        else -> ""
     }
 
     private fun processEnglishKey(event: KeyEvent): Boolean {
@@ -747,6 +775,15 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
             keyCode in (KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) -> {
                 textBeforeCursors.clear()
                 commitText(label)
+            }
+            // 数字键盘 / 数字输入框：数字和常用符号用「文本提交」而不是键值事件。
+            // 远控类应用（UU远程等）只转发文本，InputConnection.sendKeyEvent 会被丢掉——
+            // 表现为「主键盘上滑数字能传过去，数字键盘里的数字传不过去」（用户实测）。
+            keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 ||
+                keyCode == KeyEvent.KEYCODE_PERIOD || keyCode == KeyEvent.KEYCODE_AT -> {
+                textBeforeCursors.clear()
+                val text = if (keyChar != 0) label else charForKeyCode(keyCode)
+                if (text.isNotEmpty()) commitText(text) else sendKeyEvent(keyCode)
             }
             keyCode != 0 -> sendKeyEvent(keyCode)
             label.isNotEmpty() -> if (SymbolPreset.containsKey(label)) commitPairSymbol(label) else commitText(label)
@@ -887,6 +924,14 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
                 .get(keyCode, event.metaState)
         val label = keyChar.toChar().toString()
 
+        // 数字键盘：数字一律用文本提交（远控类应用只转发文本，sendKeyEvent 会被丢掉；
+        // 与 processEnglishKey 里的数字处理保持同一套行为）
+        if (InputModeSwitcher.isNumberSkb && keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9) {
+            textBeforeCursors.clear()
+            commitText(label)
+            return true
+        }
+
         return when {
             keyCode == KeyEvent.KEYCODE_DEL -> {
                 // 引擎仍在组合（未结束）→ 退引擎；否则才发给编辑框删已上屏的字。
@@ -941,6 +986,11 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
     }
 
     fun resetToIdleState() {
+        if (mEmailDomainsActive) {
+            com.yuyan.inputmethod.util.ImeLog.d("[email] resetToIdle 清掉邮箱联想")
+        }
+        mEmailDomainsActive = false
+        DecodingInfo.keepCandidatesOnReset = false
         resetCandidateWindow()
         if (hasSelectionAll) hasSelectionAll = false
     }
@@ -1081,6 +1131,12 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
     }
 
     private fun updateCandidate() {
+        // 真正的按键/引擎刷新开始了：退出 @ 邮箱联想（之后 reset 恢复正常清空）
+        if (mEmailDomainsActive) {
+            com.yuyan.inputmethod.util.ImeLog.d("[email] updateCandidate 清掉邮箱联想")
+        }
+        mEmailDomainsActive = false
+        DecodingInfo.keepCandidatesOnReset = false
         DecodingInfo.updateDecodingCandidate()
         if (!DecodingInfo.isCandidatesEmpty) {
             (KeyboardManager.instance.currentContainer as? T9TextContainer)?.updateSymbolListView()
@@ -1104,6 +1160,10 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
         override fun onClickChoice(choiceId: Int) {
             DevicesUtils.tryPlayKeyDown()
             DevicesUtils.tryVibrate(KeyboardManager.instance.currentContainer)
+            if (mEmailDomainsActive) {
+                commitEmailDomain(choiceId)
+                return
+            }
             chooseAndUpdate(choiceId)
         }
 
@@ -1265,6 +1325,51 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
     private fun commitText(text: String) {
         if (isAddPhrases) mAddPhrasesLayout.commitText(text)
         else service.commitText(StringUtils.converted2FlowerTypeface(text))
+        if (text == "@" || mEmailDomainsActive) {
+            com.yuyan.inputmethod.util.ImeLog.d("[email] commitText '$text'")
+        }
+        // 刚输入 @ → 弹邮箱域名联想；其它文本提交则退出联想
+        if (!isAddPhrases && text == "@") showEmailCandidates()
+        else if (mEmailDomainsActive) {
+            mEmailDomainsActive = false
+            DecodingInfo.keepCandidatesOnReset = false
+            DecodingInfo.reset()
+        }
+    }
+
+    /** 输入 @ 之后在候选区列出常用邮箱域名 */
+    private fun showEmailCandidates() {
+        mEmailDomainsActive = true
+        DecodingInfo.keepCandidatesOnReset = true
+        com.yuyan.inputmethod.util.ImeLog.d("[email] show domains=${EMAIL_DOMAINS.size}")
+        // associate=true：空格/回车按「透传文本」处理，不会误把第一个域名当候选上屏
+        DecodingInfo.cacheCandidates(
+            EMAIL_DOMAINS.map { CandidateListItem("", it) }.toTypedArray(),
+            associate = true
+        )
+        updateCandidateBar()
+    }
+
+    /** 选中邮箱候选：只补全域名（空格、换行等由用户继续输入） */
+    private fun commitEmailDomain(candId: Int) {
+        val domain = DecodingInfo.getCandidate(candId)?.text
+        mEmailDomainsActive = false
+        DecodingInfo.keepCandidatesOnReset = false
+        if (!domain.isNullOrEmpty()) service.commitText(domain)
+        DecodingInfo.reset()
+        updateCandidateBar()
+    }
+
+    /** 任何按键/光标操作前调用：退出 @ 邮箱联想，避免它挂在候选区 */
+    private fun cancelEmailSuggestion() {
+        if (!mEmailDomainsActive) return
+        mEmailDomainsActive = false
+        DecodingInfo.keepCandidatesOnReset = false
+        // 谁把它清掉的（栈顶 3 层）：排查「@ 联想一松手就消失」时靠这行定位
+        val caller = Throwable().stackTrace.drop(1).take(3)
+            .joinToString(" <- ") { "${it.methodName}@${it.fileName}:${it.lineNumber}" }
+        com.yuyan.inputmethod.util.ImeLog.d("[email] cancel caller=$caller")
+        DecodingInfo.reset()
     }
 
     private fun commitPairSymbol(text: String) {
@@ -1416,6 +1521,15 @@ class InputView(context: Context, private val service: ImeService) : LifecycleRe
     fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesEnd: Int) {
         selStart = newSelStart
         selEnd = newSelEnd
+        // @ 邮箱联想只看「光标前最后一个字符」，不看是谁打的 @：
+        // 主键盘上滑、九键/笔画侧栏符号、数字盘、符号页、物理键盘都会走到这里，
+        // 之前只挂在 commitText("@") 上，所以九键/笔画触发不了。
+        val beforeChar = service.getTextBeforeCursor(1)
+        if (beforeChar == "@") {
+            if (!mEmailDomainsActive) showEmailCandidates()
+            return // 别让联想词 / 计算器符号把候选抢走
+        }
+        if (mEmailDomainsActive) cancelEmailSuggestion()
         if (InputModeSwitcher.isEnglish ) {
             if (oldCandidatesEnd == candidatesEnd) {
                 service.finishComposingText()

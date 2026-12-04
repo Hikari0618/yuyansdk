@@ -197,9 +197,9 @@ class CandidatesContainer(context: Context, inputView: InputView) : BaseContaine
                 }
                 // 长按候选 → 「忘记该词」（与候选栏共用 CandidateForgetMenu；之前下拉界面没有这个入口）
                 mCandidatesAdapter.setOnItemLongClickLitener { _: RecyclerView.Adapter<*>?, view: View?, position: Int ->
-                    showCandidateForgetMenu(context, view, position) {
+                    showCandidateForgetMenu(context, view, position, onDeleted = {
                         mCandidatesAdapter.notifyDataSetChanged()
-                    }
+                    })
                 }
                 mRVSymbolsView.setAdapter(mCandidatesAdapter)
             } else {

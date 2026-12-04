@@ -125,9 +125,7 @@ class CandidatesBar(context: Context?, attrs: AttributeSet?) : RelativeLayout(co
             // 候选之间的淡分割线（英文方案下尤其需要：候选自带空格，和候选间距分不清）
             mRVCandidates.addItemDecoration(CandidateDividerDecoration(context))
             // 长按候选 → 「忘记该词」（借鉴同文）
-            mCandidatesAdapter.setOnItemLongClickLitener { _: RecyclerView.Adapter<*>?, view: View?, position: Int ->
-                onCandidateLongClick(view, position)
-            }
+            installCandidateLongPress()
             mRVCandidates.addOnScrollListener(object : OnScrollListener() {
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                     if (newState == RecyclerView.SCROLL_STATE_IDLE) {
@@ -450,6 +448,8 @@ class CandidatesBar(context: Context?, attrs: AttributeSet?) : RelativeLayout(co
 
     /** 待编辑区文本（点击定位的光标用 | 标出来） */
     private fun refreshComposingText() {
+        // 长按预览期间不要用引擎 preedit 顶掉「整句：…」（松手恢复由 hideCandidatePreview 负责）
+        if (mPreviewBackup != null) return
         // 引擎已结束（没有活动组合）时必须清空待编辑区：万象的 wordsShowPinyin 会把
         // 已上屏的整句前缀一起返回，退格删的是编辑框里的字、组合串却不变 ——
         // 表现为「待编辑区字母不减少、继续打字还在变多」（用户实测）。
@@ -794,6 +794,7 @@ class CandidatesBar(context: Context?, attrs: AttributeSet?) : RelativeLayout(co
                 " menuH=${mCandidatesMenuContainer.height} menuVis=${mCandidatesMenuContainer.visibility}" +
                 " kbHolderH=${(parent as? View)?.height ?: -1}" +
                 " skbRootH=${((parent as? View)?.parent as? View)?.height ?: -1}" +
+                " candN=${DecodingInfo.candidateSize} keep=${DecodingInfo.keepCandidatesOnReset} rowMode=$rowMode" +
                 " comp='${mComposingView.text}'"
         )
         // 自定义行（如分词页工具栏）占用候选栏这一行：容器必须保持数据容器可见，
@@ -1022,7 +1023,120 @@ class CandidatesBar(context: Context?, attrs: AttributeSet?) : RelativeLayout(co
         // 与下拉候选界面共用同一份菜单（CandidateForgetMenu.kt）。
         // 删完用 scheduleShowCandidates() 重画 —— 它读的是刚被刷新过的 DecodingInfo；
         // 只 notifyChanged() 只是拿【旧数据】重新绑定，界面不会跟着变（用户反馈过）。
-        showCandidateForgetMenu(context, anchor, position) { scheduleShowCandidates() }
+        // token：上个菜单的 onDismiss 是延后回调的，会跑到这次预览后面把它清掉
+        // （用户实测「第一次能预览，第二次不触发」），所以过期的回调直接丢掉。
+        val token = ++mPreviewToken
+        showCandidateForgetMenu(
+            context, anchor, position,
+            onDeleted = { scheduleShowCandidates() },
+            onPreviewStart = { showCandidatePreview(it) },
+            onPreviewEnd = { if (token == mPreviewToken) hideCandidatePreview() }
+        )
+    }
+
+    // ── 长按候选：自己计时，不依赖 item 的 setOnLongClickListener ──
+    // 候选栏每次输入都会 notifyDataSetChanged 重建 item，正按着的那个 View 一被复用，
+    // View 自带的长按检测就断了（用户反馈「有时候长按不触发」）。这里自己按 ACTION_DOWN 计时。
+    private var mLongPressPos = -1
+    private var mLongPressFired = false
+    private var mPreviewToken = 0
+    private var mDownX = 0f
+    private var mDownY = 0f
+    private val mLongPressRunnable = Runnable {
+        if (mLongPressPos < 0) return@Runnable
+        mLongPressFired = true
+        val pos = mLongPressPos
+        mLongPressPos = -1
+        val anchor = mRVCandidates.findViewHolderForAdapterPosition(pos)?.itemView ?: mRVCandidates
+        com.yuyan.inputmethod.util.ImeLog.d("[lp] fire pos=$pos anchor=${anchor::class.simpleName}")
+        onCandidateLongClick(anchor, pos)
+    }
+
+    private fun installCandidateLongPress() {
+        val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+        mRVCandidates.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+            override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        mLongPressFired = false
+                        mDownX = e.x
+                        mDownY = e.y
+                        val child = rv.findChildViewUnder(e.x, e.y)
+                        mLongPressPos = if (child == null) -1 else rv.getChildAdapterPosition(child)
+                        rv.removeCallbacks(mLongPressRunnable)
+                        if (mLongPressPos >= 0) rv.postDelayed(mLongPressRunnable, 400)
+                        com.yuyan.inputmethod.util.ImeLog.d("[lp] down pos=$mLongPressPos")
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (kotlin.math.abs(e.x - mDownX) > slop || kotlin.math.abs(e.y - mDownY) > slop) {
+                            if (mLongPressPos >= 0) {
+                                com.yuyan.inputmethod.util.ImeLog.d("[lp] cancel(move) pos=$mLongPressPos")
+                            }
+                            rv.removeCallbacks(mLongPressRunnable)
+                            mLongPressPos = -1
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        rv.removeCallbacks(mLongPressRunnable)
+                        mLongPressPos = -1
+                        com.yuyan.inputmethod.util.ImeLog.d("[lp] up fired=$mLongPressFired")
+                        // 长按已弹菜单：吃掉这次 UP，别让它再当点击把候选上屏
+                        if (mLongPressFired) {
+                            mLongPressFired = false
+                            return true
+                        }
+                    }
+                }
+                return false
+            }
+        })
+    }
+
+    // ── 长按候选：整句预览（librime 1.18 的 get_candidate_preview）──
+    private var mPreviewBackup: CharSequence? = null
+    private var mPreviewBackupScroll = 0
+
+    /** 长按候选时，在待编辑区显示「选它之后的整句」；菜单关闭后恢复原内容 */
+    private fun showCandidatePreview(position: Int) {
+        if (!::mComposingView.isInitialized) return
+        if (position < 0 || position >= DecodingInfo.candidates.size) return
+        val want = DecodingInfo.candidates[position].text
+        // 用候选文字在引擎当前页里定位下标：
+        // 1) 语燕候选是跨页累计列表，下标和引擎页内下标不是一回事；
+        // 2) librime 的 Context::Highlight 在「选中项没变」时返回 false（源码 context.cc:140），
+        //    同一个候选连按两次第二次必失败 —— 之前把 false 当错误直接 return，所以预览不出来。
+        val engineIdx = com.yuyan.inputmethod.core.Rime.getRimeContext()
+            ?.candidates?.indexOfFirst { it.text == want } ?: -1
+        val ok = if (engineIdx >= 0) {
+            com.yuyan.inputmethod.core.Rime.highlightRimeCandidate(engineIdx)
+        } else false
+        // hl=false 只代表「选中项没变」，不代表预览不可用 —— 照样取一次
+        val raw = if (engineIdx >= 0) {
+            com.yuyan.inputmethod.core.Rime.getRimeCandidatePreview()
+        } else ""
+        com.yuyan.inputmethod.util.ImeLog.d(
+            "[preview] pos=$position engineIdx=$engineIdx hl=$ok raw='${raw.replace('\u0001', '|')}'"
+        )
+        if (raw.isEmpty()) return
+        val parts = raw.split('\u0001')
+        if (parts.size != 3) return
+        val sentence = parts[0] + parts[1] + parts[2]
+        if (sentence.isEmpty()) return
+        if (mPreviewBackup == null) {
+            mPreviewBackup = mComposingView.text
+            mPreviewBackupScroll = mComposingView.scrollX
+        }
+        mComposingView.text = "整句：$sentence"
+        mComposingView.scrollTo(0, 0)
+    }
+
+    private fun hideCandidatePreview() {
+        val backup = mPreviewBackup
+        com.yuyan.inputmethod.util.ImeLog.d("[preview] end backup=${backup != null}")
+        if (backup == null) return
+        mPreviewBackup = null
+        mComposingView.text = backup
+        mComposingView.scrollTo(mPreviewBackupScroll, 0)
     }
 }
 

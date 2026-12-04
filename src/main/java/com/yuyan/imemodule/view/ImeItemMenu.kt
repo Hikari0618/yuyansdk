@@ -43,6 +43,7 @@ internal fun showImeItemMenu(
     anchor: View,
     items: List<ImeMenuItem>,
     title: String? = null,
+    onDismiss: (() -> Unit)? = null,
 ) {
     if (title == null && items.isEmpty()) return
     val ctx = anchor.context
@@ -102,6 +103,7 @@ internal fun showImeItemMenu(
         isOutsideTouchable = true
         setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         elevation = dp(8).toFloat()
+        setOnDismissListener { onDismiss?.invoke() }
     }
 
     sImeItemMenu?.let { runCatching { it.dismiss() } }

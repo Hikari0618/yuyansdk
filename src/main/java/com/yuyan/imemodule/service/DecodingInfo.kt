@@ -24,12 +24,18 @@ object DecodingInfo {
      * 重置
      */
     fun reset() {
+        // @ 邮箱联想期间：任何 reset 都不真的清空候选。
+        // 松手/光标回调会顺手 reset，之前邮箱列表就是被这一下清掉的（用户实测「一松手就消失」）。
+        if (keepCandidatesOnReset) return
         isAssociate = false
         activeCandidate = 0
         activeCandidateBar = 0
         candidatesLiveData.value = emptyList()
         Kernel.reset()
     }
+
+    /** true 时 reset() 不清候选（@ 邮箱联想用，真正打字/选词前会关掉） */
+    var keepCandidatesOnReset = false
 
     val isCandidatesEmpty: Boolean
         // 候选词列表是否为空
@@ -188,6 +194,11 @@ object DecodingInfo {
      * 对输入的拼音进行查询。
      */
     fun updateDecodingCandidate() {
+        // @ 邮箱联想期间，引擎的空候选不要覆盖我们的域名列表
+        if (keepCandidatesOnReset && !candidatesLiveData.value.isNullOrEmpty()) {
+            com.yuyan.inputmethod.util.ImeLog.d("[email] updateDecodingCandidate 被挡住(keep)")
+            return
+        }
         activeCandidate = 0
         activeCandidateBar = 0
         candidatesLiveData.value = Kernel.candidates

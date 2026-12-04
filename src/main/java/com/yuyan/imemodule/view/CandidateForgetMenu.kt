@@ -21,6 +21,8 @@ internal fun showCandidateForgetMenu(
     anchor: View?,
     position: Int,
     onDeleted: () -> Unit,
+    onPreviewStart: ((Int) -> Unit)? = null,
+    onPreviewEnd: (() -> Unit)? = null,
 ) {
     if (anchor == null) return
     if (position < 0 || position >= DecodingInfo.candidates.size) return
@@ -28,6 +30,8 @@ internal fun showCandidateForgetMenu(
     if (text.isEmpty()) return
     // 非聚焦弹窗（ImeItemMenu.kt）：focusable 的系统 PopupMenu 会抢走宿主焦点，
     // 宿主一失焦就收键盘（Google 搜索框实测「长按后键盘消失、菜单闪一下」）。
+    // 长按期间在待编辑区显示「整句预览」（选这个候选之后整句的样子），菜单关掉就恢复
+    onPreviewStart?.invoke(position)
     showImeItemMenu(
         anchor,
         title = text,
@@ -66,6 +70,7 @@ internal fun showCandidateForgetMenu(
                     context, "删除失败（该词可能来自系统词库）", android.widget.Toast.LENGTH_SHORT
                 ).show()
             }
-        })
+        }),
+        onDismiss = { onPreviewEnd?.invoke() }
     )
 }
