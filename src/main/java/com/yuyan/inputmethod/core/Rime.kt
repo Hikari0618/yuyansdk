@@ -34,6 +34,12 @@ class Rime(fullCheck: Boolean) {
 
         fun startup(context: Context, fullCheck: Boolean) {
             startupRime(context, CustomConstant.RIME_DICT_PATH, CustomConstant.RIME_DICT_PATH, fullCheck)
+            // 启动日志：引擎核心版本；顺手清理上次异常退出残留的僵尸 session
+            try {
+                com.yuyan.inputmethod.util.ImeLog.d("[rime] 核心版本 ${getRimeVersion()}")
+                cleanupStaleSessions()
+            } catch (_: Throwable) {
+            }
             updateStatus()
         }
 
@@ -185,6 +191,22 @@ class Rime(fullCheck: Boolean) {
 
         @JvmStatic
         external fun getRimeStatus(): RimeStatus?
+
+        /** 引擎核心版本串（librime RIME_VERSION），启动日志用 */
+        @JvmStatic
+        external fun getRimeVersion(): String
+
+        /** 清理异常退出残留的僵尸 session */
+        @JvmStatic
+        external fun cleanupStaleSessions()
+
+        /** 预选候选（只改引擎的 selected_index，不提交），整句预览用 */
+        @JvmStatic
+        external fun highlightRimeCandidate(index: Int): Boolean
+
+        /** 整句预览："前面\u0001选中\u0001后面"；失败返回空串 */
+        @JvmStatic
+        external fun getRimeCandidatePreview(): String
 
         @JvmStatic
         external fun setRimeOption(option: String, value: Boolean, )

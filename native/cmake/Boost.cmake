@@ -35,6 +35,8 @@ set(BOOST_INCLUDE_LIBRARIES
     scope_exit
     signals2
     utility
-    uuid)
+    uuid
+    # 1.18 的 rime_api.cc 用了 <boost/vmd/is_empty.hpp>，vmd 是头文件库，必须显式列进来
+    vmd)
 
 add_subdirectory(boost EXCLUDE_FROM_ALL)

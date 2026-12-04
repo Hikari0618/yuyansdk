@@ -34,9 +34,8 @@ include(Boost)
 option(WITH_GFLAGS "Use gflags" OFF)
 option(WITH_GTEST "Use googletest" OFF)
 option(WITH_UNWIND "Enable libunwind support" OFF)
-add_subdirectory(librime/deps/glog)
-target_compile_options(
-  glog_internal PRIVATE "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=.")
+# 1.18 起日志库从 glog 换成 spdlog（deps/spdlog），由 librime 自己的 CMakeLists
+# 在静态构建时引入（ENABLE_LOGGING=ON），这里不要再 add_subdirectory(deps/glog)。
 
 option(YAML_CPP_BUILD_TOOLS "" OFF)
 option(YAML_CPP_BUILD_TESTS "" OFF)

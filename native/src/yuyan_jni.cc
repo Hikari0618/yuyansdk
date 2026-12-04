@@ -275,6 +275,41 @@ Java_com_yuyan_inputmethod_core_Rime_getRimeInput(JNIEnv* env, jclass) {
   return env->NewStringUTF(yuyan::Engine::Instance().GetInput().c_str());
 }
 
+// 引擎版本串（启动日志用）
+JNIEXPORT jstring JNICALL
+Java_com_yuyan_inputmethod_core_Rime_getRimeVersion(JNIEnv* env, jclass) {
+  return env->NewStringUTF(yuyan::Engine::Instance().Version().c_str());
+}
+
+// 清理僵尸 session（异常退出后残留）
+JNIEXPORT void JNICALL
+Java_com_yuyan_inputmethod_core_Rime_cleanupStaleSessions(JNIEnv*, jclass) {
+  yuyan::Engine::Instance().CleanupStaleSessions();
+}
+
+// 预选候选（只改 selected_index，不提交），配合整句预览用
+JNIEXPORT jboolean JNICALL
+Java_com_yuyan_inputmethod_core_Rime_highlightRimeCandidate(JNIEnv*, jclass,
+                                                            jint index) {
+  return yuyan::Engine::Instance().HighlightCandidate(index) ? JNI_TRUE
+                                                             : JNI_FALSE;
+}
+
+// 整句预览：返回 "前面\u0001选中\u0001后面"；失败返回空串
+JNIEXPORT jstring JNICALL
+Java_com_yuyan_inputmethod_core_Rime_getRimeCandidatePreview(JNIEnv* env,
+                                                             jclass) {
+  std::string before, selected, after;
+  if (!yuyan::Engine::Instance().GetCandidatePreview(&before, &selected, &after))
+    return env->NewStringUTF("");
+  std::string s = before;
+  s.push_back('\x01');
+  s += selected;
+  s.push_back('\x01');
+  s += after;
+  return env->NewStringUTF(s.c_str());
+}
+
 JNIEXPORT jint JNICALL
 Java_com_yuyan_inputmethod_core_Rime_getRimeKeycodeByName(JNIEnv* env, jclass,
                                                           jstring name) {

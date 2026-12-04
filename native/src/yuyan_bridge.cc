@@ -11,6 +11,12 @@
 // levers 模块（custom_settings / switcher_settings）：方案列表与启用清单的官方接口，
 // 同文输入法 librime_jni/levers.cc 用的就是这套。
 #include <rime_levers_api.h>
+// 整句预览要读 Composition 内部各段（C API 的 get_candidate_preview 对未选中段
+// 只返回原始输入），所以直接用 C++ 的 Service/Context。
+#include <rime/candidate.h>
+#include <rime/composition.h>
+#include <rime/context.h>
+#include <rime/service.h>
 
 // 强制链接 librime-lua / librime-octagram 的模块注册对象：
 // RIME_REGISTER_MODULE 生成的 rime_require_module_* 符号必须被引用，
@@ -60,6 +66,7 @@ void DebugLog(const char* fmt, ...) {
 }
 
 namespace {
+
 
 std::mutex g_mutex;
 
@@ -679,6 +686,123 @@ bool Engine::DeleteCandidate(int index) {
   EnsureSession();
   if (!session_id_) return false;
   return rime()->delete_candidate(session_id_, static_cast<size_t>(index)) != 0;
+}
+
+// 引擎版本串：1.18 的 RimeApi 一直有 get_version（返回 RIME_VERSION）
+std::string Engine::Version() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  auto* api = rime();
+  if (!api || !api->get_version) return "";
+  const char* v = api->get_version();
+  return v ? v : "";
+}
+
+void Engine::CleanupStaleSessions() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  auto* api = rime();
+  if (api && api->cleanup_stale_sessions) api->cleanup_stale_sessions();
+}
+
+// 预选候选：只改 Composition 里的 selected_index（librime 的 Highlight 不置 kSelected），
+// 所以不会改 preedit、更不会提交；仅让 GetCandidatePreview 能算「选它之后」的整句。
+bool Engine::HighlightCandidate(int index) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  EnsureSession();
+  if (!session_id_) return false;
+  auto* api = rime();
+  if (!api || !api->highlight_candidate) return false;
+  return api->highlight_candidate(session_id_, static_cast<size_t>(index)) != 0;
+}
+
+// 把一段原始输入送进临时 session，贪心取首候选逐段上屏，得到整句中文。
+// 整句预览用：librime 自带的 get_candidate_preview 对「当前候选没覆盖到的输入」
+// 只返回原始字母，所以后面那截得自己再过一遍引擎。
+static std::string ConvertRawInput(const std::string& input,
+                                   const char* schema_id) {
+  auto* api = rime();
+  if (!api || !schema_id || input.empty()) return "";
+  RimeSessionId tmp = api->create_session();
+  if (!tmp) return "";
+  api->select_schema(tmp, schema_id);
+  for (char c : input) {
+    if (c == ' ' || c == '\'') continue;  // 音节分隔符不是输入
+    api->process_key(tmp, static_cast<int>(static_cast<unsigned char>(c)), 0);
+  }
+  std::string out;
+  for (int guard = 0; guard < 32; ++guard) {
+    RimeContext ctx;
+    RIME_STRUCT_INIT(RimeContext, ctx);
+    if (!api->get_context(tmp, &ctx) || ctx.menu.num_candidates == 0) break;
+    const char* t = ctx.menu.candidates[0].text;
+    if (!t || !*t) break;
+    out += t;
+    if (!api->select_candidate(tmp, 0)) break;
+  }
+  // 实在转换不出来的尾巴原样补上，别丢字
+  RimeContext rest;
+  RIME_STRUCT_INIT(RimeContext, rest);
+  if (api->get_context(tmp, &rest) && rest.composition.length > 0 &&
+      rest.composition.length <= input.size()) {
+    out += input.substr(input.size() - rest.composition.length);
+  }
+  api->destroy_session(tmp);
+  return out;
+}
+
+bool Engine::GetCandidatePreview(std::string* before, std::string* selected,
+                                 std::string* after) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  EnsureSession();
+  if (!session_id_) return false;
+  auto session = rime::Service::instance().GetSession(session_id_);
+  if (!session) return false;
+  auto* ctx = session->context();
+  if (!ctx) return false;
+  const auto& comp = ctx->composition();
+  if (comp.empty()) return false;
+  auto* api = rime();
+  // rime 在光标处补一个空段，真正的当前段是最后一个非空段
+  size_t active = comp.size() - 1;
+  while (active > 0 && comp[active].start >= comp[active].end) --active;
+  const std::string& input = comp.input();
+  // 每段的文字：已选中段用它选中的词；未选中段取段首候选。
+  // librime 自带的 get_candidate_preview 对未选中段只给原始输入（拼音），
+  // 所以整句预览里后面一长串还是字母 —— 这里补一层「段首候选」，才算整句。
+  auto seg_text = [&](const rime::Segment& seg) -> std::string {
+    if (auto c = seg.GetSelectedCandidate()) return c->text();
+    if (auto c0 = seg.GetCandidateAt(0)) {
+      if (!c0->text().empty()) return c0->text();
+    }
+    return input.substr(seg.start, seg.end - seg.start);
+  };
+  std::string pre, sel, tail;
+  for (size_t i = 0; i < active; ++i) pre += seg_text(comp.at(i));
+  const rime::Segment& cur = comp.at(active);
+  size_t sel_end = cur.end;
+  if (auto c = cur.GetSelectedCandidate()) {
+    if (!c->text().empty()) {
+      sel = c->text();
+      sel_end = c->end();
+    }
+  }
+  if (sel.empty()) sel = input.substr(cur.start, cur.end - cur.start);
+  // 候选只覆盖当前段的一部分时，剩下的输入先按原始字母取出，稍后过一遍引擎转成中文
+  std::string raw_tail;
+  if (sel_end < cur.end) raw_tail = input.substr(sel_end, cur.end - sel_end);
+  for (size_t i = active + 1; i < comp.size(); ++i) tail += seg_text(comp.at(i));
+  if (!raw_tail.empty()) {
+    char schema[128] = {0};
+    std::string conv;
+    if (api && api->get_current_schema &&
+        api->get_current_schema(session_id_, schema, sizeof(schema))) {
+      conv = ConvertRawInput(raw_tail, schema);
+    }
+    tail = (conv.empty() ? raw_tail : conv) + tail;
+  }
+  if (before) *before = pre;
+  if (selected) *selected = sel;
+  if (after) *after = tail;
+  return true;
 }
 
 // 当前输入串（原始按键，如小鹤双拼的 "ifykqi"）。

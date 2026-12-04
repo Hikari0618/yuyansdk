@@ -102,6 +102,14 @@ class Engine {
   void SetOption(const std::string& name, bool value);
   bool SelectCandidate(int index);  // 全局索引（与候选栏累计列表一致）
   bool DeleteCandidate(int index);  // 「忘记该词」：从用户词库删掉该候选（全局索引，同 Select）
+  // 引擎版本串（librime RIME_VERSION），启动日志里打一行，方便确认跑的是哪版核心
+  std::string Version();
+  // 清理异常退出残留的僵尸 session（不影响当前会话）
+  void CleanupStaleSessions();
+  // 高亮/预选某个候选（librime Context::Highlight：只改 selected_index，不提交）
+  bool HighlightCandidate(int index);
+  // 整句预览：选当前高亮候选后，整句的「前面 / 选中 / 后面」三段（1.18 API）
+  bool GetCandidatePreview(std::string* before, std::string* selected, std::string* after);
   std::string GetInput();           // 当前输入串（原始按键），删词后重放输入用
   int GetKeycodeByName(const std::string& name);
 
