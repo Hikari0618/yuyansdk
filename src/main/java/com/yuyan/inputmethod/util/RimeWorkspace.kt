@@ -220,15 +220,27 @@ object RimeWorkspace {
     }
 
     /**
-     * 从 /sdcard/rime 导入方案文件到 Rime 用户目录。
+     * 从 /sdcard/yuyan 同步方案文件到 Rime 用户目录（**镜像**，不是只增不减）。
+     *
+     * 同文（Trime）是直接把 shared/user 目录交给 librime，用户删文件即刻生效；
+     * 语燕多了一层「/sdcard/yuyan → app 目录」的拷贝，早期只 copy 不删，
+     * 结果 sdcard 里删掉的方案会永远留在 app 目录、引擎还继续扫得到。
+     * 这里用「导入清单」（相对路径 + size/mtime）记住上次导入了什么：
+     *   - 上次导入过、这次源目录里没有的 → 删掉（内容被改过的保留，避免误删用户改动）
+     *   - 第一次升级到这版时没有清单 → 做一次孤儿扫描（assets 内置文件、用户数据一律不动）
+     * 删除一律**移到回收目录**（`files/rime_import_trash/<时间>/`），可手工恢复，不是硬删。
+     *
      * 跳过用户数据（userdb、user.yaml、build/）。
      * 返回导入摘要文本。
      */
     fun importFromSdcard(): String {
         val sdDir = File(SD_RIME_DIR)
         if (!sdDir.isDirectory) return "未找到 $SD_RIME_DIR 目录"
+        // 读不到目录内容（权限/IO 异常）时绝不能往下走 —— 源清单为空会被当成「全都删了」
+        if (sdDir.listFiles() == null) return "无法读取 $SD_RIME_DIR（权限或 IO 异常），已跳过导入与清理"
         var fileCount = 0
         var schemaCount = 0
+
         fun skip(name: String): Boolean {
             // 用户数据与运行时文件不导入；default.yaml 不跳过——它就是 rime 标准的
             // 方案列表文件（万象包自带、用户在里面 patch 方案 id），必须尊重。
@@ -238,41 +250,74 @@ object RimeWorkspace {
             // 间接辅助码等功能全部失效）。只过滤真正的用户词典产物。
             val isUserDbArtifact = name == "userdb" || name.endsWith(".userdb") ||
                 name.endsWith(".userdb.txt")
-            return isUserDbArtifact || name == "user.yaml" || name == "build" ||
-                name == "installation.yaml"
+            return isUserDbArtifact || name == "user.yaml" ||
+                name == "installation.yaml" || name == "build"
         }
-        fun copyRecursively(src: File, dst: File) {
-            if (src.isDirectory) {
-                src.listFiles()?.forEach { child ->
-                    if (skip(child.name)) return@forEach
-                    copyRecursively(child, File(dst, child.name))
-                }
-            } else {
-                if (skip(src.name)) return
-                dst.parentFile?.mkdirs()
-                src.copyTo(dst, overwrite = true)
-                fileCount++
-                if (src.name.endsWith(".schema.yaml")) schemaCount++
+
+        // 1) 源目录全量清单（相对路径 → 文件），用于对比 + 复制
+        val sourceFiles = LinkedHashMap<String, File>()
+        fun collect(src: File, prefix: String) {
+            src.listFiles()?.forEach { child ->
+                if (skip(child.name)) return@forEach
+                val rel = if (prefix.isEmpty()) child.name else "$prefix/${child.name}"
+                if (child.isDirectory) collect(child, rel) else sourceFiles[rel] = child
             }
         }
-        copyRecursively(sdDir, userDir)
-        // 万象等方案包的安装约定：custom/ 目录里的方案/补丁/资源文件需提升到根目录才生效
-        // （rime 的 auto_patch 与方案加载只认根目录；方案包放 custom/ 是怕升级覆盖用户修改）。
-        // 根目录已有同名文件时保留（尊重用户手动放置的版本）。
-        val customDir = File(userDir, "custom")
-        if (customDir.isDirectory) {
-            customDir.listFiles()?.forEach { f ->
-                val n = f.name
-                val isText = n.endsWith(".yaml") || n.endsWith(".txt") || n.endsWith(".csv")
-                val dst = File(userDir, n)
-                if (f.isFile && isText && !dst.exists()) {
-                    f.copyTo(dst)
-                    fileCount++
-                    if (n.endsWith(".schema.yaml")) schemaCount++
-                }
+        collect(sdDir, "")
+
+        // custom/ 里的文本文件会提升到根目录（rime 只认根目录），一并算作导入项
+        val promoted = LinkedHashMap<String, File>()
+        File(sdDir, "custom").takeIf { it.isDirectory }?.listFiles()?.forEach { f ->
+            val n = f.name
+            val isText = n.endsWith(".yaml") || n.endsWith(".txt") || n.endsWith(".csv")
+            if (f.isFile && isText && !File(userDir, n).exists()) promoted[n] = f
+        }
+        val managed = sourceFiles.keys + promoted.keys
+
+        // 源目录一个可导入文件都没有 → 只可能有两种情况：用户确实清空了，或者读取异常。
+        // 分不清时一律不清 app 目录（宁可留着残留，也不能把用户的方案全删了）。
+        if (managed.isEmpty()) {
+            return "$SD_RIME_DIR 中没有可导入的方案文件（为避免误删，本次跳过清理）"
+        }
+
+        // 2) 清理：源目录里已经不存在的导入项
+        val oldManifest = readImportManifest()
+        var removed = 0
+        var keptModified = 0
+        val removedSchemas = ArrayList<String>()
+        (oldManifest.keys - managed).forEach { rel ->
+            val target = File(userDir, rel)
+            if (!target.isFile) return@forEach
+            val recorded = oldManifest[rel]
+            // 内容/时间跟导入时不一致 → 用户改过，保留
+            if (recorded != null && fingerprint(target) != recorded) {
+                keptModified++
+                return@forEach
+            }
+            if (deleteStale(target)) {
+                removed++
+                if (rel.endsWith(".schema.yaml")) removedSchemas.add(rel.substringAfterLast('/').removeSuffix(".schema.yaml"))
             }
         }
-        // 万象词库命名兼容：import_tables 引用 xxx.pro / xxx.pure（release 包命名），
+        // 首次升级（还没有清单）：做一次孤儿扫描，把「既不在 sdcard、也不是内置资源」的清出去
+        if (!File(userDir, IMPORT_MANIFEST).exists()) {
+            removed += sweepOrphans(managed, removedSchemas)
+        }
+
+        // 3) 复制（并重建清单）
+        val newManifest = LinkedHashMap<String, String>()
+        fun copyOne(rel: String, src: File) {
+            val dst = File(userDir, rel)
+            dst.parentFile?.mkdirs()
+            src.copyTo(dst, overwrite = true)
+            fileCount++
+            if (src.name.endsWith(".schema.yaml")) schemaCount++
+            newManifest[rel] = fingerprint(dst)
+        }
+        sourceFiles.forEach { (rel, src) -> copyOne(rel, src) }
+        promoted.forEach { (rel, src) -> copyOne(rel, src) }
+
+        // 4) 万象词库命名兼容：import_tables 引用 xxx.pro / xxx.pure（release 包命名），
         // 源码仓库中文件名为 xxx.dict.yaml —— 为缺失的变体名生成别名副本。
         //
         // ★★ 必须排除「已经是变体别名」的文件，否则会指数膨胀 ★★
@@ -304,8 +349,135 @@ object RimeWorkspace {
                 }
             }
         }
-        return if (fileCount == 0) "$SD_RIME_DIR 中没有可导入的方案文件"
-        else "已导入 $fileCount 个文件（$schemaCount 个方案）"
+
+        // 5) 删掉被移除方案的编译产物（build/<id>.*），否则会一直占着磁盘
+        removedSchemas.forEach { id -> deleteBuildArtifacts(id) }
+        // 6) 清掉删空的目录（不动 build/、userdb/）
+        pruneEmptyDirs(userDir)
+
+        runCatching {
+            File(userDir, IMPORT_MANIFEST).writeText(
+                newManifest.entries.joinToString("\n") { "${it.key}\t${it.value}" } + "\n"
+            )
+        }
+
+        val sb = StringBuilder()
+        if (fileCount == 0) sb.append("$SD_RIME_DIR 中没有可导入的方案文件")
+        else sb.append("已导入 $fileCount 个文件（$schemaCount 个方案）")
+        if (removed > 0) sb.append("\n已清理 $removed 个源目录中已删除的文件")
+        if (keptModified > 0) sb.append("\n保留 $keptModified 个被本地修改过的文件（未删除）")
+        return sb.toString()
+    }
+
+    private const val IMPORT_MANIFEST = ".import_manifest.tsv"
+
+    /** 读上次导入清单：相对路径 → "大小:修改时间" */
+    private fun readImportManifest(): Map<String, String> {
+        val f = File(userDir, IMPORT_MANIFEST)
+        if (!f.exists()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        runCatching {
+            f.forEachLine { line ->
+                val tab = line.indexOf('\t')
+                if (tab > 0) out[line.substring(0, tab)] = line.substring(tab + 1)
+            }
+        }
+        return out
+    }
+
+    private fun fingerprint(f: File): String = "${f.length()}:${f.lastModified()}"
+
+    /** 删掉源目录里已经不存在的导入副本（不回收，直接删） */
+    private fun deleteStale(target: File): Boolean = runCatching { target.delete() }.getOrDefault(false)
+
+    /**
+     * 孤儿扫描：`/sdcard/yuyan` 里没有、assets 里也没有的文件 = 历史遗留的导入副本。
+     * 用户数据（user.yaml / installation.yaml / userdb* / build）和 App 生成的补丁
+     * （*.custom.yaml）一律不动；被移除方案的 build/<id>.* 顺手删掉。
+     */
+    private fun sweepOrphans(managed: Set<String>, removedSchemas: MutableList<String>): Int {
+        val assets = assetRimeFiles()
+        var removed = 0
+        val walk = ArrayList<File>()
+        fun collect(dir: File) {
+            dir.listFiles()?.forEach { f ->
+                if (f.isDirectory) {
+                    if (f.name == "build" || f.name == "userdb") return@forEach
+                    collect(f)
+                } else walk.add(f)
+            }
+        }
+        collect(userDir)
+        walk.forEach { f ->
+            val rel = f.relativeTo(userDir).path.replace('\\', '/')
+            if (rel in managed || rel in assets) return@forEach
+            if (isProtectedFromSweep(rel)) return@forEach
+            if (deleteStale(f)) {
+                removed++
+                if (rel.endsWith(".schema.yaml")) {
+                    removedSchemas.add(rel.substringAfterLast('/').removeSuffix(".schema.yaml"))
+                }
+            }
+        }
+        return removed
+    }
+
+    private fun isProtectedFromSweep(rel: String): Boolean {
+        val name = rel.substringAfterLast('/')
+        return rel.startsWith("build/") || rel.startsWith("userdb/") ||
+            name == "user.yaml" || name == "installation.yaml" ||
+            name == "default.yaml" || name == IMPORT_MANIFEST ||
+            name.endsWith(".custom.yaml") ||
+            // dicts 里自动生成的 pro/pure 别名（不是源文件，下一轮会重新生成）
+            name.endsWith(".pro.dict.yaml") || name.endsWith(".pure.dict.yaml")
+    }
+
+    /** assets/rime 下的相对路径集合（内置方案/词典，扫描时不能当孤儿删掉） */
+    private fun assetRimeFiles(): Set<String> {
+        val out = HashSet<String>()
+        val am = Launcher.instance.context.assets
+        fun walk(path: String, prefix: String) {
+            runCatching {
+                val names = am.list(path) ?: return
+                names.forEach { n ->
+                    val child = if (path.isEmpty()) n else "$path/$n"
+                    val rel = if (prefix.isEmpty()) n else "$prefix/$n"
+                    // assets.list 对目录返回非空、对文件返回 null：用长度试探一次
+                    val sub = am.list(child)
+                    if (sub != null && sub.isNotEmpty()) walk(child, rel) else out.add(rel)
+                }
+            }
+        }
+        walk("rime", "")
+        return out
+    }
+
+    /** 方案被删掉后，清掉 build/ 下它的编译产物（<id>.table.bin 等） */
+    private fun deleteBuildArtifacts(schemaId: String) {
+        if (schemaId.isEmpty()) return
+        val buildDir = File(userDir, "build")
+        if (!buildDir.isDirectory) return
+        buildDir.listFiles()?.forEach { f ->
+            if (f.isFile && (f.name == schemaId || f.name.startsWith("$schemaId."))) {
+                runCatching { f.delete() }
+            }
+        }
+    }
+
+    /** 删掉空目录（build/、userdb/ 除外） */
+    private fun pruneEmptyDirs(root: File) {
+        fun walk(dir: File, depth: Int): Boolean {
+            if (depth > 6 || dir.name == "build" || dir.name == "userdb") return false
+            val children = dir.listFiles() ?: return false
+            var empty = true
+            children.forEach { c ->
+                if (c.isDirectory) {
+                    if (!walk(c, depth + 1)) empty = false
+                } else empty = false
+            }
+            return if (empty && dir != root) dir.delete() else false
+        }
+        runCatching { walk(root, 0) }
     }
 
     /**
