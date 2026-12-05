@@ -56,6 +56,8 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         val vibrationAmplitude = int("key_press_sound_volume", 0)     //触感强度
 
         val privacyPolicySure = bool("privacy_policy_sure", false) //是否同意隐私政策
+        // Rime 工作目录：0 = 私有目录（Android/data/<pkg>/files/rime）、1 = /sdcard/yuyan 直连（同文模式）
+        val rimeDirMode = int("rime_dir_mode", 0)
     }
 
     inner class Input : ManagedPreferenceCategory(R.string.setting_ime_input, sharedPreferences) {
@@ -123,6 +125,16 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
     }
 
     inner class KeyboardSetting : ManagedPreferenceCategory(R.string.setting_ime_keyboard, sharedPreferences) {
+
+        // 两个「内置方案」开关：勾选状态就是当前状态，变化后自动重新部署（见 BuiltinSchemaToggles）
+        val builtinCorrection = switch(
+            R.string.builtin_correction, "builtin_correction", false,
+            R.string.builtin_correction_summary
+        )
+        val builtinComment = switch(
+            R.string.builtin_comment, "builtin_comment", true,
+            R.string.builtin_comment_summary
+        )
 
         val candidateTextSize = int(
             R.string.candidate_size_input_setting,

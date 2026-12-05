@@ -33,10 +33,15 @@ class Rime(fullCheck: Boolean) {
         }
 
         fun startup(context: Context, fullCheck: Boolean) {
-            startupRime(context, CustomConstant.RIME_DICT_PATH, CustomConstant.RIME_DICT_PATH, fullCheck)
+            // 工作目录按「Rime 工作目录」设置来：私有目录 or /sdcard/yuyan 直连。
+            // 公共资源（内置方案/词典）永远在 shared 目录，和用户目录分开传（同文的做法）。
+            val dir = com.yuyan.inputmethod.util.RimeDirMode.apply(context)
+            startupRime(context, CustomConstant.RIME_SHARED_PATH, dir, fullCheck)
             // 启动日志：引擎核心版本；顺手清理上次异常退出残留的僵尸 session
             try {
-                com.yuyan.inputmethod.util.ImeLog.d("[rime] 核心版本 ${getRimeVersion()}")
+                com.yuyan.inputmethod.util.ImeLog.d(
+                    "[rime] 核心版本 ${getRimeVersion()} shared=${CustomConstant.RIME_SHARED_PATH} user=$dir"
+                )
                 cleanupStaleSessions()
             } catch (_: Throwable) {
             }
@@ -207,6 +212,10 @@ class Rime(fullCheck: Boolean) {
         /** 整句预览："前面\u0001选中\u0001后面"；失败返回空串 */
         @JvmStatic
         external fun getRimeCandidatePreview(): String
+
+        /** 等部署/同步的维护线程跑完（同步是异步的，不等会打断导出） */
+        @JvmStatic
+        external fun waitForMaintenance(timeoutMs: Int): Boolean
 
         @JvmStatic
         external fun setRimeOption(option: String, value: Boolean, )

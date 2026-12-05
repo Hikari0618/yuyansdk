@@ -16,6 +16,7 @@
 #include <rime/candidate.h>
 #include <rime/composition.h>
 #include <rime/context.h>
+#include <rime/deployer.h>
 #include <rime/service.h>
 
 // 强制链接 librime-lua / librime-octagram 的模块注册对象：
@@ -34,9 +35,11 @@ __attribute__((used)) static const void* const kForceLinkModules[] = {
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 #include <sys/stat.h>
 
@@ -747,6 +750,20 @@ static std::string ConvertRawInput(const std::string& input,
   }
   api->destroy_session(tmp);
   return out;
+}
+
+// 等维护线程（部署/同步）跑完。RimeSyncUserData() 里 StartMaintenance() 是异步的，
+// 返回时任务还在跑；不等它就直接 destroy/切目录，会把导出（Backup）打断 ——
+// 表现就是「切换后用户词典没合并过来」，而 sync_dir 其实是同一个。
+bool Engine::WaitForMaintenance(int timeout_ms) {
+  auto& dep = rime::Service::instance().deployer();
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  while (dep.IsWorking()) {
+    if (std::chrono::steady_clock::now() >= deadline) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return true;
 }
 
 bool Engine::GetCandidatePreview(std::string* before, std::string* selected,

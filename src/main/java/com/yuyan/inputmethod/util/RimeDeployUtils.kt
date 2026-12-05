@@ -34,10 +34,23 @@ object RimeDeployUtils {
         Log.i(TAG, line)
     }
 
+    /** 部署串行锁：开关/重新部署/切换目录/模糊音共用，后到的排队等前一个结束。 */
+    private val deployLock = java.util.concurrent.locks.ReentrantLock()
+
     /**
      * 重新部署。返回用户可读的结果文本（含详细日志路径）。
+     * 同一时刻只允许一个部署：后到的排队等前一个结束。
      */
     fun deploy(): String {
+        deployLock.lock()
+        try {
+            return deployInternal()
+        } finally {
+            deployLock.unlock()
+        }
+    }
+
+    private fun deployInternal(): String {
         val started = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
         logLines.clear()
         log("====== 语燕 Rime 部署日志 $started ======")
@@ -82,6 +95,10 @@ object RimeDeployUtils {
             // 0. 权限与 sdcard 目录状态
             val hasPermission = RimeWorkspace.hasStoragePermission(context)
             log("文件访问权限: ${if (hasPermission) "已授予" else "未授予"}")
+            // 工作目录：SD 卡直连模式下引擎直接用 /sdcard/yuyan，不需要导入（也就没有清理）
+            val sdDirect = com.yuyan.inputmethod.util.RimeDirMode.isActiveSdCard(context)
+            log("工作目录: ${RimeWorkspace.userDir.absolutePath}（${if (sdDirect) "SD 卡直连" else "私有目录"}）")
+            log("公共资源目录: ${RimeWorkspace.sharedDir.absolutePath}")
             val sdDir = File(RimeWorkspace.SD_RIME_DIR)
             log("${RimeWorkspace.SD_RIME_DIR} 目录存在: ${sdDir.isDirectory}")
             if (sdDir.isDirectory) {
@@ -89,15 +106,31 @@ object RimeDeployUtils {
                 log("${RimeWorkspace.SD_RIME_DIR} 顶层内容: ${names.joinToString(", ")}")
             }
 
-            // 1. 导入 /sdcard/yuyan 下的方案文件（如已授权）
+            // 1. 导入 /sdcard/yuyan 下的方案文件（私有目录模式才需要）
             val summary = StringBuilder()
-            if (hasPermission) {
+            if (sdDirect) {
+                summary.append("SD 卡直连模式：引擎直接使用 ${RimeWorkspace.SD_RIME_DIR}，跳过导入\n")
+                log("跳过导入（SD 卡直连模式）")
+            } else if (hasPermission) {
                 val importResult = RimeWorkspace.importFromSdcard()
                 summary.append(importResult).append("\n")
                 log("导入结果: $importResult")
             } else {
                 summary.append("⚠ 未授予文件访问权限，跳过 ${RimeWorkspace.SD_RIME_DIR} 导入\n")
                 log("跳过导入（无权限）")
+            }
+
+            // 内置方案纠错：把开关同步进各方案的 custom.yaml（幂等，开关关了会删掉那一行）
+            runCatching {
+                val on = com.yuyan.inputmethod.util.BuiltinCorrection.isEnabled()
+                val n = com.yuyan.inputmethod.util.BuiltinCorrection.apply(on)
+                log("内置方案纠错: ${if (on) "已开启" else "已关闭"}（$n 个方案）")
+            }
+            // 内置方案候选注释（拼音）：同样按开关同步，第三方方案不动
+            runCatching {
+                val show = com.yuyan.inputmethod.util.BuiltinComment.isEnabled()
+                val n = com.yuyan.inputmethod.util.BuiltinComment.apply(show)
+                log("内置方案候选注释: ${if (show) "显示" else "隐藏"}（$n 个方案）")
             }
 
             // 2. 生成/刷新 default.yaml（schema_list 始终合并全部方案，防止失效列表导致打不出字）

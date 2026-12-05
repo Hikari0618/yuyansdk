@@ -45,6 +45,7 @@ class CandidatesBarAdapter(context: Context?) :
         val cand = DecodingInfo.candidates[position]
         // 候选词的注释（万象的辅助码/读音、造词标记 *）跟在词后面显示，字号小一点。
         // 之前只渲染 text，把 comment 整个丢了 —— 开关调成辅助/读音开也看不到东西。
+        // 隐藏注释走「内置方案补丁」（BuiltinComment），这里只负责渲染。
         if (cand.comment.isEmpty()) {
             holder.textView.text = cand.text
         } else {

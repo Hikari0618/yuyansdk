@@ -37,13 +37,18 @@ object RimeSyncUtils {
      *
      * @return 同步结果描述字符串
      */
-    fun sync(): String {
+    fun sync(timeoutMs: Int = 300_000): String {
         if (!loaded) return "❌ librime_sync 不可用"
         return try {
             val result = nativeSyncRimeUserData()
+            // nativeSyncRimeUserData 只是把任务排进维护线程（StartMaintenance 是异步的），
+            // 必须等它跑完；默认 5 分钟兜底（慢机器/大词库），超时如实返回，调用方决定是否继续。
+            val finished = runCatching {
+                com.yuyan.inputmethod.core.Rime.waitForMaintenance(timeoutMs)
+            }.getOrDefault(false)
             if (result) {
                 val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-                "✅ 同步完成 $ts"
+                if (!finished) "⚠ 同步未完成（超过 ${timeoutMs / 1000}s）" else "✅ 同步完成 $ts"
             } else {
                 "❌ 同步失败"
             }

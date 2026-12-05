@@ -55,6 +55,9 @@ object RimeWorkspace {
 
     val userDir: File get() = File(CustomConstant.RIME_DICT_PATH)
 
+    /** 公共资源目录（assets 铺的只读资源，内置方案/词典在这里，和用户目录无关） */
+    val sharedDir: File get() = File(CustomConstant.RIME_SHARED_PATH)
+
     /** 是否为随 APK 附带的内置方案（用户自行部署的方案如万象拼音返回 false） */
     fun isBuiltinSchema(schemaId: String): Boolean = builtinSchemaIds().contains(schemaId)
 
@@ -220,18 +223,8 @@ object RimeWorkspace {
     }
 
     /**
-     * 从 /sdcard/yuyan 同步方案文件到 Rime 用户目录（**镜像**，不是只增不减）。
-     *
-     * 同文（Trime）是直接把 shared/user 目录交给 librime，用户删文件即刻生效；
-     * 语燕多了一层「/sdcard/yuyan → app 目录」的拷贝，早期只 copy 不删，
-     * 结果 sdcard 里删掉的方案会永远留在 app 目录、引擎还继续扫得到。
-     * 这里用「导入清单」（相对路径 + size/mtime）记住上次导入了什么：
-     *   - 上次导入过、这次源目录里没有的 → 删掉（内容被改过的保留，避免误删用户改动）
-     *   - 第一次升级到这版时没有清单 → 做一次孤儿扫描（assets 内置文件、用户数据一律不动）
-     * 删除一律**移到回收目录**（`files/rime_import_trash/<时间>/`），可手工恢复，不是硬删。
-     *
-     * 跳过用户数据（userdb、user.yaml、build/）。
-     * 返回导入摘要文本。
+     * 从 /sdcard/yuyan 同步方案文件到用户目录（镜像）：按导入清单删掉源目录里已消失的文件。
+     * 跳过用户数据（userdb、user.yaml、installation.yaml、build、sync、logs）。
      */
     fun importFromSdcard(): String {
         val sdDir = File(SD_RIME_DIR)
@@ -249,8 +242,10 @@ object RimeWorkspace {
             // super_sequence 等 lua 组件加载失败（module 'wanxiang/userdb' not found，
             // 间接辅助码等功能全部失效）。只过滤真正的用户词典产物。
             val isUserDbArtifact = name == "userdb" || name.endsWith(".userdb") ||
-                name.endsWith(".userdb.txt")
-            return isUserDbArtifact || name == "user.yaml" ||
+                name.endsWith(".userdb.txt") || name.endsWith(".userdb.kct")
+            // 同步目录、引擎日志、App 自己的日志都不属于方案资源，别往用户目录里搬
+            val isRuntime = name == "sync" || name == "logs" || name.endsWith(".log")
+            return isUserDbArtifact || isRuntime || name == "user.yaml" ||
                 name == "installation.yaml" || name == "build"
         }
 
@@ -402,7 +397,7 @@ object RimeWorkspace {
         fun collect(dir: File) {
             dir.listFiles()?.forEach { f ->
                 if (f.isDirectory) {
-                    if (f.name == "build" || f.name == "userdb") return@forEach
+                    if (isProtectedDir(f.name)) return@forEach
                     collect(f)
                 } else walk.add(f)
             }
@@ -422,11 +417,20 @@ object RimeWorkspace {
         return removed
     }
 
+    /** 整个目录都不参与清理：引擎产物、用户词典、同步/日志目录 */
+    private fun isProtectedDir(name: String): Boolean =
+        name == "build" || name == "userdb" || name == "sync" || name == "logs" ||
+            name.endsWith(".userdb") || name.endsWith(".userdb.kct")
+
     private fun isProtectedFromSweep(rel: String): Boolean {
         val name = rel.substringAfterLast('/')
         return rel.startsWith("build/") || rel.startsWith("userdb/") ||
+            // 用户词典（librime 的用户词典是 <方案>.userdb 目录，里面的 LevelDB 文件绝不能删）
+            rel.contains(".userdb/") ||
             name == "user.yaml" || name == "installation.yaml" ||
             name == "default.yaml" || name == IMPORT_MANIFEST ||
+            name.endsWith(".userdb.txt") || name.endsWith(".userdb.kct") ||
+            name.endsWith(".userdb.kct.old") || name.endsWith(".snapshot") ||
             name.endsWith(".custom.yaml") ||
             // dicts 里自动生成的 pro/pure 别名（不是源文件，下一轮会重新生成）
             name.endsWith(".pro.dict.yaml") || name.endsWith(".pure.dict.yaml")
@@ -587,17 +591,27 @@ object RimeWorkspace {
      */
     fun copyAssetsIfNeeded(context: Context): Boolean {
         val stored = AppPrefs.getInstance().internal.dataDictVersion.getValue()
-        if (stored >= CustomConstant.CURRENT_RIME_DICT_DATA_VERSIOM) return false
+        // 两道闸门任一满足就重铺：
+        //  1) 版本号比当前小（从任何老版本升上来都算，包括全新的 stored=0）；
+        //  2) 标记文件不在了（用户清过数据 / 手删了 files/shared / 装在旧包上被清过）。
+        // 只靠版本号的话，「版本号已经是最新但 shared 被删」这种情况会永久缺内置方案。
+        val marker = File(CustomConstant.RIME_SHARED_PATH, "default.yaml")
+        if (stored >= CustomConstant.CURRENT_RIME_DICT_DATA_VERSIOM && marker.exists()) return false
 
-        val rimeDir = File(CustomConstant.RIME_DICT_PATH)
-        val userStateFiles = listOf("installation.yaml", "user.yaml", "default.yaml")
-        val backup = userStateFiles.associateWith { name ->
-            File(rimeDir, name).takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() }
-        }
-        AssetUtils.copyFileOrDir(context, "rime", "", CustomConstant.RIME_DICT_PATH, true)
+        // 内置资源铺到 **公共资源目录**（shared_data_dir），不再和用户数据混在一起：
+        // 这样不管用户把工作目录设成私有目录还是 /sdcard/yuyan，内置方案都一直在。
+        val sharedDir = File(CustomConstant.RIME_SHARED_PATH)
+        AssetUtils.copyFileOrDir(context, "rime", "", CustomConstant.RIME_SHARED_PATH, true)
         AssetUtils.copyFileOrDir(context, "hw", "", CustomConstant.HW_DICT_PATH, true)
-        backup.forEach { (name, text) ->
-            if (text != null) runCatching { File(rimeDir, name).writeText(text) }
+        // 安装信息（installation_id / sync_dir）是用户目录的文件，首次没有就从 shared 拷一份
+        val rimeDir = File(CustomConstant.RIME_DICT_PATH)
+        val seed = File(sharedDir, "installation.yaml")
+        val userInstallation = File(rimeDir, "installation.yaml")
+        if (seed.exists() && !userInstallation.exists()) {
+            runCatching {
+                rimeDir.mkdirs()
+                seed.copyTo(userInstallation, overwrite = false)
+            }
         }
         AppPrefs.getInstance().internal.dataDictVersion
             .setValue(CustomConstant.CURRENT_RIME_DICT_DATA_VERSIOM)

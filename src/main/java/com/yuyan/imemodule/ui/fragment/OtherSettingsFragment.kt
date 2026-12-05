@@ -31,7 +31,9 @@ import com.yuyan.imemodule.utils.importErrorDialog
 import com.yuyan.imemodule.utils.queryFileName
 import com.yuyan.imemodule.utils.TimeUtils
 import com.yuyan.inputmethod.util.RimeDeployUtils
+import com.yuyan.inputmethod.util.RimeDirMode
 import com.yuyan.inputmethod.util.RimeSyncScheduler
+import com.yuyan.inputmethod.util.RimeSyncUtils
 import com.yuyan.inputmethod.util.RimeWorkspace
 import com.yuyan.imemodule.view.preference.ManagedPreference
 import com.yuyan.imemodule.view.widget.withLoadingDialog
@@ -168,6 +170,64 @@ class OtherSettingsFragment: ManagedPreferenceFragment(AppPrefs.getInstance().ot
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()
         }
+        // Rime 工作目录：私有目录 / SD 卡直连（同文模式）
+        val dirMode = RimeDirMode.mode()
+        val dirPref = androidx.preference.Preference(ctx)
+        dirPref.isSingleLineTitle = false
+        dirPref.title = "📁 Rime 工作目录"
+        dirPref.isIconSpaceReserved = false
+        refreshDirModeSummary(dirPref)
+        screen.addPreference(dirPref)
+        dirPref.setOnPreferenceClickListener {
+            val labels = arrayOf(
+                "私有目录：Android/data/…/files/rime（引擎不需要额外权限，方案从 /sdcard/yuyan 导入）",
+                "SD 卡目录：/sdcard/yuyan（同文模式，引擎直接读写，不再拷贝/清理，需要「所有文件访问」）"
+            )
+            var picked = dirMode
+            AlertDialog.Builder(ctx)
+                .setTitle("Rime 工作目录")
+                .setSingleChoiceItems(labels, dirMode) { _, which -> picked = which }
+                .setPositiveButton("应用") { _, _ ->
+                    if (picked == dirMode) return@setPositiveButton
+                    // 切换要读写 /sdcard/yuyan（导出/合并用户词典、导入方案），没权限就当场申请
+                    if (!RimeWorkspace.ensureStoragePermission(ctx)) return@setPositiveButton
+                    AlertDialog.Builder(ctx)
+                        .setTitle("切换工作目录")
+                        .setMessage(
+                            "切换时会先把当前目录的用户词典导出成同步快照，切完部署后再并进新目录" +
+                                "（两边取并集，词频按权重合并）。\n\n" +
+                                "· 私有目录：和现在一样，/sdcard/yuyan 里的方案会导入进来；\n" +
+                                "· SD 卡目录：引擎直接用 /sdcard/yuyan，放进去就生效、删掉就消失，不再导入。"
+                        )
+                        .setPositiveButton("切换并部署") { _, _ ->
+                            lifecycleScope.withLoadingDialog(ctx, R.string.loading, 0L) {
+                                val msg = withContext(NonCancellable + Dispatchers.IO) {
+                                    when (RimeDirMode.switchTo(ctx, picked)) {
+                                        RimeDirMode.SwitchResult.NO_CHANGE -> "目录没有变化"
+                                        RimeDirMode.SwitchResult.SYNC_INCOMPLETE ->
+                                            "用户词典导出未完成（超过 5 分钟），已取消切换，什么都没改。请稍后重试。"
+                                        RimeDirMode.SwitchResult.OK -> {
+                                            val deployResult = RimeDeployUtils.deploy()
+                                            // 部署后引擎已在新目录、且重选过方案（用户词典已建好），
+                                            // 再同步一次 → Synchronize 会把快照 Restore 合并进新库
+                                            val merge = runCatching { RimeSyncUtils.sync() }
+                                                .getOrDefault("合并失败")
+                                            "$deployResult\n用户词典：$merge"
+                                        }
+                                    }
+                                }
+                                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                                // 摘要就地刷新（否则要退出设置页再进来才变）
+                                refreshDirModeSummary(dirPref)
+                            }
+                        }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+            true
+        }
         // 模糊音设置
         screen.addPreference("🈳 模糊音设置", "自由开关模糊音，保存后自动部署生效") {
             com.yuyan.imemodule.keyboard.showFuzzyPinyinDialog(ctx)
@@ -218,6 +278,15 @@ class OtherSettingsFragment: ManagedPreferenceFragment(AppPrefs.getInstance().ot
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()
         }
+    }
+
+    private fun refreshDirModeSummary(pref: androidx.preference.Preference) {
+        val label = if (RimeDirMode.mode() == RimeDirMode.SDCARD) {
+            "SD 卡直连（${RimeDirMode.SD_DIR}）"
+        } else {
+            "私有目录"
+        }
+        pref.summary = "$label | 切换后自动重新部署"
     }
 
     private fun checkPermissionAndSync() {

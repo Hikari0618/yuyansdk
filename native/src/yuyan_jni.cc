@@ -295,6 +295,14 @@ Java_com_yuyan_inputmethod_core_Rime_highlightRimeCandidate(JNIEnv*, jclass,
                                                              : JNI_FALSE;
 }
 
+// 等部署/同步的维护线程跑完（RimeSyncUserData 是异步的）
+JNIEXPORT jboolean JNICALL
+Java_com_yuyan_inputmethod_core_Rime_waitForMaintenance(JNIEnv*, jclass,
+                                                        jint timeout_ms) {
+  return yuyan::Engine::Instance().WaitForMaintenance(timeout_ms) ? JNI_TRUE
+                                                                 : JNI_FALSE;
+}
+
 // 整句预览：返回 "前面\u0001选中\u0001后面"；失败返回空串
 JNIEXPORT jstring JNICALL
 Java_com_yuyan_inputmethod_core_Rime_getRimeCandidatePreview(JNIEnv* env,

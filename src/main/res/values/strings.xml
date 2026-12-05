@@ -264,4 +264,8 @@
     <string name="rime_sync">同步词典</string>
     <string name="rime_deploy">重新部署</string>
     <string name="fuzzy_pinyin">模糊音</string>
+    <string name="builtin_correction">内置方案纠错</string>
+    <string name="builtin_correction_summary">26 键误触容错（只影响内置全拼/双拼），切换后重新部署</string>
+    <string name="builtin_comment">候选拼音注释（内置方案）</string>
+    <string name="builtin_comment_summary">关闭后内置方案候选后面不再显示拼音，切换后重新部署</string>
 </resources>

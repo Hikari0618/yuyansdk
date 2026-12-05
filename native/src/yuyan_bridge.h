@@ -110,6 +110,8 @@ class Engine {
   bool HighlightCandidate(int index);
   // 整句预览：选当前高亮候选后，整句的「前面 / 选中 / 后面」三段（1.18 API）
   bool GetCandidatePreview(std::string* before, std::string* selected, std::string* after);
+  // 等部署/同步的维护线程跑完（RimeSyncUserData 是异步的，不等就 destroy 会打断导出）
+  bool WaitForMaintenance(int timeout_ms);
   std::string GetInput();           // 当前输入串（原始按键），删词后重放输入用
   int GetKeycodeByName(const std::string& name);
 
