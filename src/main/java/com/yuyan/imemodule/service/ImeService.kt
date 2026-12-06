@@ -102,6 +102,15 @@ class ImeService : InputMethodService() {
         getInstance().internal.clipboardUpdateTime.registerOnChangeListener(clipboardUpdateTimeListener)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // 整句预览用的临时会话等于一整套方案（万象 pro 几十 MB），内存吃紧就还回去；
+        // 下次长按预览会按需重建，不影响功能。
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            runCatching { com.yuyan.inputmethod.core.Rime.releaseRimeCandidatePreviewSession() }
+        }
+    }
+
     override fun onCreateInputView(): View {
         // 缓存视图：Android 每次 startInput（含侧滑返回转场聚焦）都可能调用本方法，
         // 每次重建会 inflate 整个键盘布局树，严重拖慢系统返回手势
@@ -591,6 +600,9 @@ class ImeService : InputMethodService() {
         // 否则下次唤起键盘时可能残留/闪一下）
         com.yuyan.imemodule.view.dismissImeItemMenu()
         if (isSoftKeyboard && ::mInputView.isInitialized) mInputView.onWindowHidden()
+        // 键盘收起 = 进后台：整句预览缓存的临时会话等于一整套方案（万象 pro 几十 MB），
+        // 此时不放掉就会一直常驻到系统发 onTrimMemory —— 前台输入法可能永远等不到。
+        runCatching { com.yuyan.inputmethod.core.Rime.releaseRimeCandidatePreviewSession() }
         super.onWindowHidden()
     }
 

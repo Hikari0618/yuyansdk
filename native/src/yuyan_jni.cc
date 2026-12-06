@@ -295,6 +295,12 @@ Java_com_yuyan_inputmethod_core_Rime_highlightRimeCandidate(JNIEnv*, jclass,
                                                              : JNI_FALSE;
 }
 
+JNIEXPORT void JNICALL
+Java_com_yuyan_inputmethod_core_Rime_releaseRimeCandidatePreviewSession(JNIEnv*,
+                                                                       jclass) {
+  yuyan::Engine::Instance().ReleasePreviewSession();
+}
+
 // 等部署/同步的维护线程跑完（RimeSyncUserData 是异步的）
 JNIEXPORT jboolean JNICALL
 Java_com_yuyan_inputmethod_core_Rime_waitForMaintenance(JNIEnv*, jclass,

@@ -37,6 +37,7 @@ __attribute__((used)) static const void* const kForceLinkModules[] = {
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <malloc.h>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -72,6 +73,25 @@ namespace {
 
 
 std::mutex g_mutex;
+
+#if defined(__ANDROID__)
+// mallopt 在 NDK 头里是 API 26 才声明的，而本库 minSdk 23；用弱符号引用：
+// 26+ 解析到 libc 实现，23~25 上是 nullptr（跳过，行为等同于没优化）。
+extern "C" int mallopt(int option, int value) __attribute__((weak));
+#ifndef M_PURGE
+#define M_PURGE (-1001)
+#endif
+#endif
+
+// 把 malloc 里已经空闲的页还给系统。部署（full_check 编译方案）会短时间内吃掉上百 MB，
+// 之后即使释放，分配器也常把这些页留在自己的缓存里 —— Native Heap private dirty 会一直虚高。
+// Scudo 用 mallopt(M_PURGE) 清空缓存；老平台没有该选项时返回失败，无害。
+void PurgeNativeHeap() {
+#if defined(__ANDROID__)
+  // 注意：声明在匿名命名空间里，这里不能写 ::mallopt（全局没有这个名字）
+  if (mallopt) mallopt(M_PURGE, 0);
+#endif
+}
 
 // 联想词用到的反查词典/词典缓存。创建 + Load 开销极大（pinyin.table.bin 68MB），
 // 且整个过程持着 g_mutex；此前每次调用都重建，于是光标一变
@@ -300,9 +320,17 @@ void Engine::Startup(const std::string& shared_dir,
       session_id_ = 0;
       ResetAssociateCache();
     }
-    if (full_check && session_id_) {
-      rime()->destroy_session(session_id_);
-      session_id_ = 0;
+    if (full_check) {
+      if (session_id_) {
+        rime()->destroy_session(session_id_);
+        session_id_ = 0;
+      }
+      // 预览会话也要一起销毁：它绑定的是旧方案，留着会在重新部署后指向失效数据
+      if (preview_session_id_) {
+        rime()->destroy_session(preview_session_id_);
+        preview_session_id_ = 0;
+      }
+      preview_schema_.clear();
       ResetPaging();
     }
   }
@@ -314,10 +342,16 @@ void Engine::Startup(const std::string& shared_dir,
     std::lock_guard<std::mutex> lock(g_mutex);
     ResetPaging();
     EnsureSession();
+    // 部署期间撑起来的临时页（编词典可达数百 MB）已经没人用了，立刻还给系统，
+    // 否则 Native Heap private dirty 会一直挂着，看起来就像"部署完内存涨了一大截"
+    PurgeNativeHeap();
     return;
   }
   std::lock_guard<std::mutex> lock(g_mutex);
   EnsureSession();
+  // 普通启动也 purge：重建引擎（部署后 destroy + startup(false)）时，finalize 释放的
+  // 几十 MB 只是回到分配器缓存，不还页的话 Native Heap 一样下不来。
+  PurgeNativeHeap();
 }
 
 void Engine::Shutdown() {
@@ -327,10 +361,18 @@ void Engine::Shutdown() {
     rime()->destroy_session(session_id_);
     session_id_ = 0;
   }
+  if (preview_session_id_) {
+    rime()->destroy_session(preview_session_id_);
+    preview_session_id_ = 0;
+  }
+  preview_schema_.clear();
   rime()->finalize();
   initialized_ = false;
   ResetAssociateCache();
   ResetPaging();
+  // finalize 会把整个 Rime Service（含部署留下的状态）拆掉，释放的页先回分配器缓存，
+  // 这里再推一把，把空闲页真正还给内核。
+  PurgeNativeHeap();
 }
 
 void Engine::EnsureSession() {
@@ -720,13 +762,28 @@ bool Engine::HighlightCandidate(int index) {
 // 把一段原始输入送进临时 session，贪心取首候选逐段上屏，得到整句中文。
 // 整句预览用：librime 自带的 get_candidate_preview 对「当前候选没覆盖到的输入」
 // 只返回原始字母，所以后面那截得自己再过一遍引擎。
-static std::string ConvertRawInput(const std::string& input,
-                                   const char* schema_id) {
+//
+// ★ 临时会话按方案缓存 ★ 建会话 = 再加载一遍整个方案（万象 pro 是 88MB 表 + 17 个
+// lua 状态），每次预览都建一次是纯浪费；同方案复用，换方案才重建。常驻的那一份由
+// 上层 onTrimMemory 调 ReleasePreviewSession() 回收。
+std::string Engine::ConvertRawInput(const std::string& input,
+                                    const char* schema_id) {
   auto* api = rime();
   if (!api || !schema_id || input.empty()) return "";
-  RimeSessionId tmp = api->create_session();
-  if (!tmp) return "";
-  api->select_schema(tmp, schema_id);
+  if (preview_session_id_ && preview_schema_ != schema_id) {
+    api->destroy_session(preview_session_id_);
+    preview_session_id_ = 0;
+  }
+  if (!preview_session_id_) {
+    preview_session_id_ = api->create_session();
+    if (!preview_session_id_) return "";
+    api->select_schema(preview_session_id_, schema_id);
+    preview_schema_ = schema_id;
+  } else if (api->clear_composition) {
+    // 复用前清掉上一次残留的组合，否则会接着上次的输入继续长
+    api->clear_composition(preview_session_id_);
+  }
+  RimeSessionId tmp = preview_session_id_;
   for (char c : input) {
     if (c == ' ' || c == '\'') continue;  // 音节分隔符不是输入
     api->process_key(tmp, static_cast<int>(static_cast<unsigned char>(c)), 0);
@@ -748,8 +805,20 @@ static std::string ConvertRawInput(const std::string& input,
       rest.composition.length <= input.size()) {
     out += input.substr(input.size() - rest.composition.length);
   }
-  api->destroy_session(tmp);
   return out;
+}
+
+// onTrimMemory 时回收预览会话：它等于一整份额外的方案实例，闲着就该还回去
+void Engine::ReleasePreviewSession() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (preview_session_id_ && initialized_) {
+    rime()->destroy_session(preview_session_id_);
+    DebugLog("[bridge] preview session released\n");
+    // 一整份方案（词典 + 17 个 lua 状态）刚被销毁，顺手把空闲页还给系统
+    PurgeNativeHeap();
+  }
+  preview_session_id_ = 0;
+  preview_schema_.clear();
 }
 
 // 等维护线程（部署/同步）跑完。RimeSyncUserData() 里 StartMaintenance() 是异步的，

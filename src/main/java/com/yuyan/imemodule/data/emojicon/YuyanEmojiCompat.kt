@@ -36,6 +36,17 @@ object YuyanEmojiCompat {
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
     /**
+     * 惰性初始化：EmojiCompat 会加载两份字体元数据（replaceAll / 非 replaceAll），
+     * 启动时就加载纯属浪费；第一次真的要显示表情时再初始化。
+     */
+    @Synchronized
+    fun ensureInitialized() {
+        if (::instanceNoReplace.isInitialized) return
+        val ctx = runCatching { com.yuyan.imemodule.application.Launcher.instance.context }.getOrNull() ?: return
+        init(ctx)
+    }
+
+    /**
      * Initialize this helper and its EmojiCompat instances with given [context]. Immediately begins loading the emoji
      * metadata in a background thread. After this method has been called, it is safe to call [getAsFlow].
      */
@@ -95,7 +106,8 @@ object YuyanEmojiCompat {
     fun getAsFlow(setAsDefaultInstance: Boolean = true): StateFlow<EmojiCompat?> {
         // init() 之前 instanceNoReplace/instanceReplaceAll 仍是 lateinit，直接访问会抛
         // UninitializedPropertyAccessException（EmojiconData 首次访问早于 init 时即崩）。
-        // 返回空流，让调用方拿到 null 而不是崩溃。
+        // 改为惰性初始化：第一次取表情流时才初始化，返回空流交由加载回调刷新。
+        ensureInitialized()
         if (!::instanceNoReplace.isInitialized) return emptyInstanceFlow
         val instanceFlow = if (replaceAll) {
             instanceReplaceAll.publishedInstanceFlow

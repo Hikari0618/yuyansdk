@@ -213,6 +213,10 @@ class Rime(fullCheck: Boolean) {
         @JvmStatic
         external fun getRimeCandidatePreview(): String
 
+    /** 释放整句预览的临时会话（等于一整份额外的方案实例），onTrimMemory 时调 */
+    @JvmStatic
+    external fun releaseRimeCandidatePreviewSession()
+
         /** 等部署/同步的维护线程跑完（同步是异步的，不等会打断导出） */
         @JvmStatic
         external fun waitForMaintenance(timeoutMs: Int): Boolean

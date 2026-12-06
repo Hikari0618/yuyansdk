@@ -37,6 +37,9 @@ object RimeDeployUtils {
     /** 部署串行锁：开关/重新部署/切换目录/模糊音共用，后到的排队等前一个结束。 */
     private val deployLock = java.util.concurrent.locks.ReentrantLock()
 
+    /** 看门狗停止标志。部署结束（成功/失败/抛异常）置 true，采样线程随即退出。 */
+    private val watchdogStopped = java.util.concurrent.atomic.AtomicBoolean(true)
+
     /**
      * 重新部署。返回用户可读的结果文本（含详细日志路径）。
      * 同一时刻只允许一个部署：后到的排队等前一个结束。
@@ -44,8 +47,12 @@ object RimeDeployUtils {
     fun deploy(): String {
         deployLock.lock()
         try {
+            watchdogStopped.set(false)
             return deployInternal()
         } finally {
+            // 必须停掉看门狗：它原来是 while(true)，部署正常结束也不退出，
+            // 每部署一次就多一条常驻线程，每秒醒一次做 StatFs。
+            watchdogStopped.set(true)
             deployLock.unlock()
         }
     }
@@ -80,7 +87,7 @@ object RimeDeployUtils {
             // 上面的检查只能拦住「一开始就不够」的情况；如果某条路径在中途失控增长，
             // 仍然会在几秒内写满设备。看门狗每秒采样一次可用空间，一旦跌破下限就
             // 立刻结束进程 —— 宁可中断部署，也不能把设备写满。
-            startSpaceWatchdog(context, freeMb)
+            startSpaceWatchdog(freeMb)
 
             // 0. 需要时先把 assets 的 rime 资源复制到用户目录。
             // 放在部署里而不是只挂在应用启动上：部署是用户主动触发的，时机可控、
@@ -231,6 +238,19 @@ object RimeDeployUtils {
                 )
                 log("部署后已重新选择方案: ${Rime.getCurrentRimeSchema()}")
             }.onFailure { log("部署后重新选择方案失败: $it") }
+
+            // 4.5 部署残留清理：实测部署一次会让 Native Heap 从 ~38MB 涨到 ~72MB，
+            // 且 mallopt(M_PURGE) 收不回来 —— 说明那是引擎里活着的状态（部署时编译方案留下的），
+            // 只有 finalize（Shutdown）才清得掉。所以部署完再重建一次引擎：
+            // 销毁 → 不跑 full_check 的 startup → 重新选方案。代价是一次方案加载（1~2s）。
+            runCatching {
+                Rime.destroy()
+                Rime.startup(context, false)
+                com.yuyan.inputmethod.core.Kernel.initImeSchema(
+                    com.yuyan.imemodule.prefs.AppPrefs.getInstance().internal.pinyinModeRime.getValue()
+                )
+                log("部署后重建引擎（释放部署残留）: ${Rime.getCurrentRimeSchema()}")
+            }.onFailure { log("部署后重建引擎失败: $it") }
 
             // 5. 引擎状态诊断
             try {
@@ -384,11 +404,13 @@ object RimeDeployUtils {
      * 用户被迫清除应用数据）。看门狗每秒采样可用存储，跌破下限就结束进程 ——
      * 宁可中断部署，也不能把设备写满。
      */
-    private fun startSpaceWatchdog(context: android.content.Context, initialFreeMb: Long) {
+    private fun startSpaceWatchdog(initialFreeMb: Long) {
         Thread {
-            while (true) {
+            // 部署结束（deploy() 的 finally 置位）就退出，不要常驻
+            while (!watchdogStopped.get()) {
                 try {
                     Thread.sleep(1000)
+                    if (watchdogStopped.get()) return@Thread
                     val freeMb = try {
                         android.os.StatFs(RimeWorkspace.userDir.absolutePath).availableBytes / 1024 / 1024
                     } catch (e: Exception) {

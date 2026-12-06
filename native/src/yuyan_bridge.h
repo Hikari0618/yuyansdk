@@ -110,6 +110,8 @@ class Engine {
   bool HighlightCandidate(int index);
   // 整句预览：选当前高亮候选后，整句的「前面 / 选中 / 后面」三段（1.18 API）
   bool GetCandidatePreview(std::string* before, std::string* selected, std::string* after);
+  // 释放整句预览用的临时会话（onTrimMemory 调；不释放则一直占着一份方案）
+  void ReleasePreviewSession();
   // 等部署/同步的维护线程跑完（RimeSyncUserData 是异步的，不等就 destroy 会打断导出）
   bool WaitForMaintenance(int timeout_ms);
   std::string GetInput();           // 当前输入串（原始按键），删词后重放输入用
@@ -130,9 +132,15 @@ class Engine {
   void EnsureSession();
   void ResetPaging();
   std::string DictName();
+  // 整句预览的贪心转换（要求已持有 g_mutex；临时会话按方案缓存，见实现里的说明）
+  std::string ConvertRawInput(const std::string& input, const char* schema_id);
 
   bool initialized_ = false;
   unsigned long session_id_ = 0;
+  // 整句预览的临时会话：按方案缓存。建会话 = 再加载一遍整个方案，
+  // 每次预览都建一次纯属浪费；常驻成本交给 ReleasePreviewSession() 回收。
+  unsigned long preview_session_id_ = 0;
+  std::string preview_schema_;
   int page_size_ = 100;
   int page_offset_ = 0;
   std::vector<std::string> associate_words_;

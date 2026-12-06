@@ -9,6 +9,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -58,6 +59,7 @@ class RimeSyncScheduler(
         private const val PREFS_NAME = "rime_sync_prefs"
         private const val KEY_INTERVAL = "sync_interval_minutes"
         private const val KEY_LAST_SYNC = "last_sync_time"
+        private const val KEY_CANCELED = "sync_canceled"
 
         private fun prefs(): SharedPreferences {
             val ctx = com.yuyan.imemodule.application.Launcher.instance.context
@@ -98,15 +100,24 @@ class RimeSyncScheduler(
         /** 启动/更新 WorkManager 调度（应用启动时调用） */
         fun schedule(context: Context) {
             val appContext = context.applicationContext
-            val workManager = WorkManager.getInstance(appContext)
             val interval = getInterval(context)
 
             if (interval <= 0) {
-                workManager.cancelUniqueWork(WORK_NAME)
-                Log.i(TAG, "Sync scheduler canceled (interval=0)")
+                // 没启用同步就别碰 WorkManager：getInstance() 会拉起 4 条 WM.task-* 线程
+                // 和它自己的 Room 库。只取消一次，然后把「已取消」记下来 —— 否则
+                // workdb 一直在，每次进程启动都要初始化一遍就又白搭 4 条线程。
+                if (!prefs().getBoolean(KEY_CANCELED, false)) {
+                    if (File(appContext.noBackupFilesDir, "androidx.work.workdb").exists()) {
+                        WorkManager.getInstance(appContext).cancelUniqueWork(WORK_NAME)
+                        Log.i(TAG, "Sync scheduler canceled (interval=0)")
+                    }
+                    prefs().edit().putBoolean(KEY_CANCELED, true).apply()
+                }
                 return
             }
+            prefs().edit().putBoolean(KEY_CANCELED, false).apply()
 
+            val workManager = WorkManager.getInstance(appContext)
             val constraints = Constraints.Builder()
                 .setRequiresBatteryNotLow(true)
                 .setRequiresStorageNotLow(true)

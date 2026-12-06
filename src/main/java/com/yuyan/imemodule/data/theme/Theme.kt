@@ -85,7 +85,12 @@ sealed class Theme : Parcelable {
                 val key = "$croppedFilePath|${cropped.lastModified()}"
                 val bitmap = synchronized(bitmapCache) {
                     bitmapCache[key]
-                        ?: BitmapFactory.decodeStream(cropped.inputStream())?.also { bitmapCache[key] = it }
+                        ?: BitmapFactory.decodeStream(cropped.inputStream())?.also {
+                            // 只留当前这张：整屏背景 ARGB_8888 十几 MB，缓存无上限的话
+                            // 每换一次裁剪图就多留一张，永远不释放。
+                            bitmapCache.clear()
+                            bitmapCache[key] = it
+                        }
                 } ?: return null
                 return BitmapDrawable(Launcher.instance.context.resources, bitmap).apply {
                     colorFilter = DarkenColorFilter(100 - brightness)

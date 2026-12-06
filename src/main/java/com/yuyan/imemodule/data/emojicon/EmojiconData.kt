@@ -64,6 +64,7 @@ object EmojiconData{
 
     val emojiconData: Map<Int, List<String>>
         get() {
+            YuyanEmojiCompat.ensureInitialized()
             val ready = YuyanEmojiCompat.isInitialized
             val instance = if (ready) YuyanEmojiCompat.getAsFlow().value else null
             if (!computed || ready != cachedReady || instance !== cachedInstance) {

@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.preference.PreferenceManager
-import com.yuyan.imemodule.data.emojicon.YuyanEmojiCompat
 import com.yuyan.imemodule.data.theme.ThemeManager
 import com.yuyan.imemodule.data.theme.ThemeManager.prefs
 import com.yuyan.imemodule.database.DataBaseKT
@@ -47,7 +46,7 @@ class Launcher {
             }
             Kernel.resetIme()  // 解决词库复制慢，导致先调用初始化问题
             RimeSyncScheduler.schedule(context)  // 启动定时同步调度器
-            YuyanEmojiCompat.init(context)
+            // EmojiCompat 改为惰性初始化（第一次打开表情面板才加载），启动时不再各加载一份
             //初始化键盘主题
             val isFollowSystemDayNight = prefs.followSystemDayNightTheme.getValue()
             if (isFollowSystemDayNight) {
