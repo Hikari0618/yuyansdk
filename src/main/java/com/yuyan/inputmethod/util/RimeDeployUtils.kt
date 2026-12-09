@@ -46,6 +46,8 @@ object RimeDeployUtils {
      */
     fun deploy(): String {
         deployLock.lock()
+        // 部署全程要调引擎（destroy/startup/选方案），计入引用，避免中途被 finalize
+        com.yuyan.inputmethod.core.Rime.acquire()
         try {
             watchdogStopped.set(false)
             return deployInternal()
@@ -53,6 +55,7 @@ object RimeDeployUtils {
             // 必须停掉看门狗：它原来是 while(true)，部署正常结束也不退出，
             // 每部署一次就多一条常驻线程，每秒醒一次做 StatFs。
             watchdogStopped.set(true)
+            runCatching { com.yuyan.inputmethod.core.Rime.release() }
             deployLock.unlock()
         }
     }
@@ -276,6 +279,8 @@ object RimeDeployUtils {
                 problems.take(5).forEach { summary.append("\n  · ").append(it) }
             }
             appendEngineLogTail()
+            // debug 包：部署前后各留一份线程快照，用来对比「部署一次多出哪些线程」
+            com.yuyan.imemodule.utils.ThreadDump.dump("after-deploy")
             val logFile = writeLogFile(context)
             if (logFile != null) {
                 summary.append("\n📄 详细日志: ").append(logFile.absolutePath)

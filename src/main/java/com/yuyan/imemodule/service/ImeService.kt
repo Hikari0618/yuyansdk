@@ -87,6 +87,8 @@ class ImeService : InputMethodService() {
     }
     override fun onCreate() {
         super.onCreate()
+        // 引擎引用计数：服务在则引擎在，服务销毁时 release 会 finalize
+        com.yuyan.inputmethod.core.Rime.acquire()
         // IME 侧 initData() 统一用服务上下文算几何（见 EnvironmentSingleton.imeContext 注释）
         EnvironmentSingleton.instance.imeContext = this
         // 启动打一行版本：排查「装了新包没变化」时先看这一行对不对得上
@@ -100,6 +102,17 @@ class ImeService : InputMethodService() {
         addOnChangedListener(onThemeChangeListener)
         clipboardUpdateContent.registerOnChangeListener(clipboardUpdateContentListener)
         getInstance().internal.clipboardUpdateTime.registerOnChangeListener(clipboardUpdateTimeListener)
+        // debug 包：线程快照写进 /sdcard/yuyan/threads.log，用来定位「越用越多」的线程
+        if (com.yuyan.imemodule.BuildConfig.DEBUG) {
+            val h = android.os.Handler(mainLooper)
+            val task = object : Runnable {
+                override fun run() {
+                    com.yuyan.imemodule.utils.ThreadDump.dump("periodic")
+                    h.postDelayed(this, 30 * 60 * 1000L)
+                }
+            }
+            h.postDelayed(task, 30 * 1000L)
+        }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -231,6 +244,8 @@ class ImeService : InputMethodService() {
         super.onDestroy()
         removeOnChangedListener(onThemeChangeListener)
         clipboardUpdateContent.unregisterOnChangeListener(clipboardUpdateContentListener)
+        // 没有其他使用者时 finalize 引擎；下次弹键盘由 selectSchema 重建
+        runCatching { com.yuyan.inputmethod.core.Rime.release() }
     }
 
     /**

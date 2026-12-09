@@ -44,7 +44,13 @@ class Launcher {
             if (RimeWorkspace.copyAssetsIfNeeded(context)) {
                 com.yuyan.inputmethod.util.ImeLog.d("[init] assets/rime 已复制到用户目录（版本号变化）")
             }
-            Kernel.resetIme()  // 解决词库复制慢，导致先调用初始化问题
+            // 非当前输入法（安装器/广播拉起的进程）不预热：refCount 永远 0，没人释放
+            if (isCurrentIme()) {
+                Kernel.resetIme()  // 解决词库复制慢，导致先调用初始化问题
+                com.yuyan.inputmethod.core.Rime.releaseIfIdle()
+            } else {
+                com.yuyan.inputmethod.util.ImeLog.d("[init] 非当前输入法，跳过引擎预热")
+            }
             RimeSyncScheduler.schedule(context)  // 启动定时同步调度器
             // EmojiCompat 改为惰性初始化（第一次打开表情面板才加载），启动时不再各加载一份
             //初始化键盘主题
@@ -54,6 +60,15 @@ class Launcher {
             }
         }
     }
+
+    /** 当前默认输入法是不是我们自己（决定要不要预热引擎） */
+    private fun isCurrentIme(): Boolean = runCatching {
+        val cur = android.provider.Settings.Secure.getString(
+            context.contentResolver,
+            android.provider.Settings.Secure.DEFAULT_INPUT_METHOD
+        )
+        cur != null && cur.startsWith(context.packageName + "/")
+    }.getOrDefault(false)
 
     companion object {
         @SuppressLint("StaticFieldLeak")

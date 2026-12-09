@@ -39,6 +39,8 @@ object RimeSyncUtils {
      */
     fun sync(timeoutMs: Int = 300_000): String {
         if (!loaded) return "❌ librime_sync 不可用"
+        // 同步要用引擎（维护线程），计入引用：服务已销毁时别让它被提前 finalize
+        com.yuyan.inputmethod.core.Rime.acquire()
         return try {
             val result = nativeSyncRimeUserData()
             // nativeSyncRimeUserData 只是把任务排进维护线程（StartMaintenance 是异步的），
@@ -55,6 +57,8 @@ object RimeSyncUtils {
         } catch (e: Exception) {
             Log.e(TAG, "sync failed", e)
             "❌ 同步失败: ${e.message}"
+        } finally {
+            runCatching { com.yuyan.inputmethod.core.Rime.release() }
         }
     }
 

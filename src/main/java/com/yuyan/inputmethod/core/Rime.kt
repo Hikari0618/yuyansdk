@@ -32,11 +32,14 @@ class Rime(fullCheck: Boolean) {
             }
         }
 
+        @JvmStatic
+        @Synchronized
         fun startup(context: Context, fullCheck: Boolean) {
             // 工作目录按「Rime 工作目录」设置来：私有目录 or /sdcard/yuyan 直连。
             // 公共资源（内置方案/词典）永远在 shared 目录，和用户目录分开传（同文的做法）。
             val dir = com.yuyan.inputmethod.util.RimeDirMode.apply(context)
             startupRime(context, CustomConstant.RIME_SHARED_PATH, dir, fullCheck)
+            started = true
             // 启动日志：引擎核心版本；顺手清理上次异常退出残留的僵尸 session
             try {
                 com.yuyan.inputmethod.util.ImeLog.d(
@@ -49,9 +52,45 @@ class Rime(fullCheck: Boolean) {
         }
 
         @JvmStatic
+        @Synchronized
         fun destroy() {
             exitRime()
             instance = null
+            started = false
+        }
+
+        /** 引擎引用计数：最后一个使用者 release 时 finalize（同文 RimeDaemon 的做法） */
+        private var refCount = 0
+
+        /** native 引擎是否已初始化 */
+        private var started = false
+
+        /** 声明要用引擎，必须与 [release] 成对 */
+        @JvmStatic
+        @Synchronized
+        fun acquire() {
+            refCount++
+            // 上次 release 已拆掉引擎，这里就地重建，否则调用方会拿到空引擎
+            if (!started) runCatching { startup(Launcher.instance.context, false) }
+        }
+
+        /** 用完了。归零就 finalize（释放词典与结构），下次由 [acquire] 重建 */
+        @JvmStatic
+        @Synchronized
+        fun release() {
+            if (refCount > 0) refCount--
+            releaseIfIdle()
+        }
+
+        /** 没有使用者时归还引擎：预热线程、以及 release 归零后走这里 */
+        @JvmStatic
+        @Synchronized
+        fun releaseIfIdle() {
+            if (refCount == 0 && started) {
+                exitRime()
+                instance = null
+                started = false
+            }
         }
 
         fun updateStatus() {

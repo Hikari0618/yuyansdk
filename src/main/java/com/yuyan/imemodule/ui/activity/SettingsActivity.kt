@@ -28,6 +28,8 @@ open class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 设置页也会调引擎（方案清单/部署），计入引用
+        com.yuyan.inputmethod.core.Rime.acquire()
         enableEdgeToEdge()
         val binding =ActivitySettingsBinding.inflate(layoutInflater)
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, windowInsets ->
@@ -94,6 +96,11 @@ open class SettingsActivity : AppCompatActivity() {
                 navController.navigateUp()
             }
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        runCatching { com.yuyan.inputmethod.core.Rime.release() }
     }
 }
 
