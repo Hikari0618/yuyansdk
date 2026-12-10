@@ -631,19 +631,25 @@ object SchemaUpdater {
             val f = findInstalled(spec.modelAsset.orEmpty())
             if (f == null) return "未安装（可选，约 366MB）"
             val mb = f.length() / 1024 / 1024
-            val applied = records()[recordKey(spec, c)]
-                ?.get("appliedAt")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
-            return if (applied != null) "$mb MB（$applied 更新）" else "$mb MB"
+            val upstream = upstreamTimeLabel(records()[recordKey(spec, c)])
+            return if (upstream != null) "$mb MB（上游 $upstream）" else "$mb MB"
         }
         val rec = records()[recordKey(spec, c)]
         val ver = if (c == Component.SCHEME) localSchemeVersion(spec) else null
-        val applied = rec?.get("appliedAt")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
+        val upstream = upstreamTimeLabel(rec)
         return when {
-            ver != null && applied != null -> "$ver（$applied 更新）"
+            ver != null && upstream != null -> "$ver（上游 $upstream）"
             ver != null -> ver
-            applied != null -> "未记录版本（$applied 更新）"
+            upstream != null -> "上游 $upstream"
             else -> "未记录"
         }
+    }
+
+    /** 记录里的上游构建时间 → "yyyy-MM-dd HH:mm"（本地时区） */
+    private fun upstreamTimeLabel(rec: JsonObject?): String? {
+        val iso = rec?.get("updatedAt")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() } ?: return null
+        val ms = parseIsoTime(iso) ?: return null
+        return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ms))
     }
 
     /** 上游自带 version.txt 的（万象）直接读；其它方案拿不到可靠版本号，只显示记录 */
@@ -674,12 +680,11 @@ object SchemaUpdater {
     fun summary(): String {
         val spec = spec(currentSchemeKey())
         val ver = localSchemeVersion(spec)
-        val applied = records()[recordKey(spec, Component.SCHEME)]
-            ?.get("appliedAt")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
+        val upstream = upstreamTimeLabel(records()[recordKey(spec, Component.SCHEME)])
         return buildString {
             append(spec.label)
             if (ver != null) append(" | ").append(ver)
-            if (applied != null) append(" | 上次 ").append(applied)
+            if (upstream != null) append(" | 上游 ").append(upstream)
         }
     }
 
@@ -1093,7 +1098,11 @@ object SchemaUpdater {
     }
 
 
-    private fun recordKey(spec: SchemeSpec, c: Component) = "${spec.key}.${c.name.lowercase()}"
+    /** 记录按安装目录分开存：切到 SD 模式时不能拿私有目录那次安装的记录比对 */
+    private fun recordKey(spec: SchemeSpec, c: Component): String {
+        val dir = if (RimeDirMode.isActiveSdCard(Launcher.instance.context)) "sdcard" else "private"
+        return "${spec.key}.${c.name.lowercase()}@$dir"
+    }
 
     private fun recordsFile(): File =
         File(Launcher.instance.context.filesDir, "schema_updater/records.json")

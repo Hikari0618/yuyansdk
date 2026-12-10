@@ -29,11 +29,15 @@ object SchemaUpdaterUi {
 
     fun show(fragment: Fragment) {
         val ctx = fragment.requireContext()
-        // 写到当前生效的用户目录：私有目录模式不需要额外权限，SD 直连才要「所有文件访问」
-        val sdMode = RimeDirMode.isActiveSdCard(ctx)
-        if (sdMode && !RimeWorkspace.ensureStoragePermission(ctx)) return
-        val dirLabel = if (sdMode) "/sdcard/yuyan（SD 卡直连）"
-        else "私有目录 Android/data/${ctx.packageName}/files/rime"
+        // 设置为 SD 直连但没有「所有文件访问」时会静默回退私有目录：这里当场再要一次，并把状态说清楚
+        val prefSd = RimeDirMode.mode() == RimeDirMode.SDCARD
+        if (prefSd && !RimeDirMode.isActiveSdCard(ctx)) RimeWorkspace.ensureStoragePermission(ctx)
+        val activeSd = RimeDirMode.isActiveSdCard(ctx)
+        val dirLabel = when {
+            activeSd -> "/sdcard/yuyan（SD 卡直连）"
+            prefSd -> "私有目录（SD 卡直连未授权，已回退；请先授予「所有文件访问」）"
+            else -> "私有目录 Android/data/${ctx.packageName}/files/rime"
+        }
         val spec = SchemaUpdater.spec(SchemaUpdater.currentSchemeKey())
         AlertDialog.Builder(ctx)
             .setTitle("🔄 方案更新")

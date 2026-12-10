@@ -108,6 +108,9 @@ object RimeDeployUtils {
             // 工作目录：SD 卡直连模式下引擎直接用 /sdcard/yuyan，不需要导入（也就没有清理）
             val sdDirect = com.yuyan.inputmethod.util.RimeDirMode.isActiveSdCard(context)
             log("工作目录: ${RimeWorkspace.userDir.absolutePath}（${if (sdDirect) "SD 卡直连" else "私有目录"}）")
+            if (!sdDirect && com.yuyan.inputmethod.util.RimeDirMode.mode() == com.yuyan.inputmethod.util.RimeDirMode.SDCARD) {
+                log("⚠ 设置为 SD 卡直连，但没有「所有文件访问」→ 已回退私有目录；授权后再部署即可切回")
+            }
             log("公共资源目录: ${RimeWorkspace.sharedDir.absolutePath}")
             val sdDir = File(RimeWorkspace.SD_RIME_DIR)
             log("${RimeWorkspace.SD_RIME_DIR} 目录存在: ${sdDir.isDirectory}")
