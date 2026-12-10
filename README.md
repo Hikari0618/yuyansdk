@@ -37,7 +37,8 @@
 + 剪切板：支持剪切板联想显示、剪切板及清空操作；
 + 常用语：支持自定义常用语、常用语快捷输入、编辑、删除等操作；
 + 全面屏键盘优化：支持全面屏键盘优化导航栏功能；
-+ 隐藏输入法图标：支持隐藏输入法图标功能。
++ 隐藏输入法图标：支持隐藏输入法图标功能；
++ 方案更新：设置 → 其他 → 方案更新，支持万象/雾凇/白霜/薄荷/极点五笔86/智能ABC·改一键检查更新（镜像加速与 GitHub Token 可选，用户自定义配置不覆盖）。
 
 ## 已知问题：
 * 小米手机中键盘菜单点击设置等无反应:  
@@ -165,3 +166,4 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 - [小企鹅输入法](https://github.com/fcitx5-android/fcitx5-android)
 - [雾凇拼音](https://github.com/iDvel/rime-ice)
 - [白霜拼音](https://github.com/gaboolic/rime-frost)
+- [snout](https://github.com/ca-x/snout) —— Rime 方案更新工具，方案更新器移植自它
