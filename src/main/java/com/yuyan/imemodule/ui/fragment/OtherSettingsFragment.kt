@@ -35,6 +35,8 @@ import com.yuyan.inputmethod.util.RimeDirMode
 import com.yuyan.inputmethod.util.RimeSyncScheduler
 import com.yuyan.inputmethod.util.RimeSyncUtils
 import com.yuyan.inputmethod.util.RimeWorkspace
+import com.yuyan.inputmethod.util.SchemaUpdater
+import com.yuyan.imemodule.view.SchemaUpdaterUi
 import com.yuyan.imemodule.view.preference.ManagedPreference
 import com.yuyan.imemodule.view.widget.withLoadingDialog
 import kotlinx.coroutines.Dispatchers
@@ -169,6 +171,22 @@ class OtherSettingsFragment: ManagedPreferenceFragment(AppPrefs.getInstance().ot
                 }
                 .setNegativeButton(android.R.string.cancel, null)
                 .show()
+        }
+        // 方案更新源：镜像加速开关 + 自定义加速域名
+        val mirrorPref = androidx.preference.Preference(ctx).apply {
+            isSingleLineTitle = false
+            title = "🌐 更新源（镜像加速）"
+            isIconSpaceReserved = false
+            summary = mirrorSummary()
+        }
+        screen.addPreference(mirrorPref)
+        mirrorPref.setOnPreferenceClickListener {
+            showMirrorDialog(ctx) { mirrorPref.summary = mirrorSummary() }
+            true
+        }
+        // 方案更新（snout 的 Android 移植：上游 release/仓库归档 → 校验 → 合并 → 部署）
+        screen.addPreference("🔄 方案更新", SchemaUpdater.summary()) {
+            SchemaUpdaterUi.show(this)
         }
         // Rime 工作目录：私有目录 / SD 卡直连（同文模式）
         val dirMode = RimeDirMode.mode()
@@ -326,5 +344,78 @@ class OtherSettingsFragment: ManagedPreferenceFragment(AppPrefs.getInstance().ot
             }
             Toast.makeText(requireContext(), result, Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun mirrorSummary(): String {
+        val internalPrefs = AppPrefs.getInstance().internal
+        if (!internalPrefs.updaterMirror.getValue()) return "已关闭：直连上游（国内访问 GitHub 可能很慢或失败）"
+        val host = internalPrefs.updaterMirrorHost.getValue().ifBlank { "https://cnb.cool" }
+        return if (host.contains("cnb.cool")) {
+            "已开启：CNB 镜像（万象有镜像与 SHA256；雾凇/白霜/薄荷等仍走 GitHub）"
+        } else {
+            "已开启：反代前缀 $host"
+        }
+    }
+
+    /** 镜像加速设置：开关 + 加速域名（CNB 官方镜像，或任意反代前缀域名） */
+    private fun showMirrorDialog(ctx: android.content.Context, onSaved: () -> Unit) {
+        val internalPrefs = AppPrefs.getInstance().internal
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+
+        val check = android.widget.CheckBox(ctx).apply {
+            text = "使用镜像加速"
+            isChecked = internalPrefs.updaterMirror.getValue()
+        }
+        val input = android.widget.EditText(ctx).apply {
+            setText(internalPrefs.updaterMirrorHost.getValue())
+            hint = "https://cnb.cool"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+        }
+        val token = android.widget.EditText(ctx).apply {
+            setText(internalPrefs.updaterGithubToken.getValue())
+            hint = "GitHub Token（可选，不填 = 匿名 60 次/小时）"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine()
+        }
+        val tip = android.widget.TextView(ctx).apply {
+            text = "· https://cnb.cool：万象走官方国内镜像（带 SHA256 校验）\n" +
+                "· 其它域名按「反代前缀」处理，例如 https://ghfast.top → 请求变成 " +
+                "https://ghfast.top/https://github.com/…（对所有方案生效）\n" +
+                "· 关闭则全部直连上游（雾凇/白霜等要用 GitHub API，匿名限 60 次/小时且按出口 IP 算，" +
+                "代理共享出口很容易 403；填 Token 后 5000 次/小时）"
+            textSize = 12f
+            setPadding(0, dp(6), 0, 0)
+        }
+        val container = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(check)
+            addView(input)
+            addView(token)
+            addView(tip)
+        }
+        AlertDialog.Builder(ctx)
+            .setTitle("更新源（镜像加速）")
+            .setView(container)
+            .setPositiveButton("保存") { _, _ ->
+                internalPrefs.updaterMirror.setValue(check.isChecked)
+                internalPrefs.updaterMirrorHost.setValue(
+                    input.text.toString().trim().ifEmpty { "https://cnb.cool" }
+                )
+                internalPrefs.updaterGithubToken.setValue(token.text.toString().trim())
+                onSaved()
+            }
+            .setNeutralButton("恢复默认") { _, _ ->
+                internalPrefs.updaterMirror.setValue(true)
+                internalPrefs.updaterMirrorHost.setValue("https://cnb.cool")
+                internalPrefs.updaterGithubToken.setValue("")
+                onSaved()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 }

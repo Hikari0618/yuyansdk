@@ -58,6 +58,14 @@ class AppPrefs(private val sharedPreferences: SharedPreferences) {
         val privacyPolicySure = bool("privacy_policy_sure", false) //是否同意隐私政策
         // Rime 工作目录：0 = 私有目录（Android/data/<pkg>/files/rime）、1 = /sdcard/yuyan 直连（同文模式）
         val rimeDirMode = int("rime_dir_mode", 0)
+        // 方案更新器：当前方案 key（空 = 按 /sdcard/yuyan 里已装文件自动推断）、镜像加速开关与域名
+        val updaterScheme = string("schema_updater_scheme", "")
+        val updaterMirror = bool("schema_updater_mirror", true)
+        // 默认 CNB（万象官方国内镜像，带 SHA256）；填其它域名按「反代前缀」处理：
+        // https://<域名>/https://api.github.com/... 这种形式
+        val updaterMirrorHost = string("schema_updater_mirror_host", "https://cnb.cool")
+        // 可选 GitHub PAT：匿名 API 只有 60 次/小时（按出口 IP），填了变 5000 次/小时
+        val updaterGithubToken = string("schema_updater_github_token", "")
     }
 
     inner class Input : ManagedPreferenceCategory(R.string.setting_ime_input, sharedPreferences) {

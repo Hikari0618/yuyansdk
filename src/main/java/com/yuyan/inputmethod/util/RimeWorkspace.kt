@@ -279,6 +279,7 @@ object RimeWorkspace {
         val oldManifest = readImportManifest()
         var removed = 0
         var keptModified = 0
+        var keptNewer = 0
         val removedSchemas = ArrayList<String>()
         (oldManifest.keys - managed).forEach { rel ->
             val target = File(userDir, rel)
@@ -303,6 +304,14 @@ object RimeWorkspace {
         val newManifest = LinkedHashMap<String, String>()
         fun copyOne(rel: String, src: File) {
             val dst = File(userDir, rel)
+            // 目标比源新就保留（2 秒容差）：更新器刚写入的文件不能被 /sdcard/yuyan 旧副本盖回去
+            if (dst.isFile && src.lastModified() > 0 &&
+                dst.lastModified() > src.lastModified() + 2000L
+            ) {
+                keptNewer++
+                newManifest[rel] = fingerprint(dst)
+                return
+            }
             dst.parentFile?.mkdirs()
             src.copyTo(dst, overwrite = true)
             fileCount++
@@ -357,10 +366,18 @@ object RimeWorkspace {
         }
 
         val sb = StringBuilder()
-        if (fileCount == 0) sb.append("$SD_RIME_DIR 中没有可导入的方案文件")
-        else sb.append("已导入 $fileCount 个文件（$schemaCount 个方案）")
+        if (fileCount == 0) {
+            if (keptNewer > 0) {
+                sb.append("没有需要导入的文件：$keptNewer 个目标文件比 $SD_RIME_DIR 里的更新（方案更新器写入），已保留")
+            } else {
+                sb.append("$SD_RIME_DIR 中没有可导入的方案文件")
+            }
+        } else {
+            sb.append("已导入 $fileCount 个文件（$schemaCount 个方案）")
+        }
         if (removed > 0) sb.append("\n已清理 $removed 个源目录中已删除的文件")
         if (keptModified > 0) sb.append("\n保留 $keptModified 个被本地修改过的文件（未删除）")
+        if (keptNewer > 0) sb.append("\n保留 $keptNewer 个比 $SD_RIME_DIR 更新的文件（方案更新器刚写入的）")
         return sb.toString()
     }
 

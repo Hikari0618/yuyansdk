@@ -361,9 +361,15 @@ object RimeDeployUtils {
                             problems.add("$id: custom.yaml 的 speller/algebra: 下面一个条目都没有")
                         }
                     }
-                    // 非万象方案不应引用 wanxiang_algebra（会解析不到 → algebra 构建失败 → 打不出字）
-                    if (lines.any { it.trim().contains("wanxiang_algebra:/") } && !FuzzyPinyinUtils.isWanxiang(id)) {
-                        problems.add("$id: custom.yaml 引用了 wanxiang_algebra，但该方案不是万象方案（algebra 会构建失败 → 打不出字）")
+                    // 方案已不提供 wanxiang_algebra，custom 还引用它 → 加载失败（典型：万象英文 18.2.4 改 lua）
+                    val algebraRefs = lines.count { it.trim().contains("wanxiang_algebra:/") }
+                    if (algebraRefs > 0 && !FuzzyPinyinUtils.isWanxiang(id)) {
+                        problems.add(
+                            "$id: $id.custom.yaml 有 $algebraRefs 行引用 wanxiang_algebra，但该方案已不再提供它" +
+                                "（上游改过方案结构：万象英文 18.2.4 起改用 lua，并删了对应 custom 模板）。" +
+                                "修法：删掉 $id.custom.yaml（或删掉含 wanxiang_algebra 的行）后重新部署；" +
+                                "如果菜单里没有这个方案，再把它加回 default.yaml 的 schema_list。"
+                        )
                     }
                 }
             }
