@@ -684,6 +684,27 @@ object SchemaUpdater {
     }
 
 
+    private fun cacheDir(): File =
+        File(Launcher.instance.context.cacheDir, "schema_updater").apply { mkdirs() }
+
+    /** 目标目录里合并/改名用的临时产物（合并中途被打断会留下 .new）。 */
+    private fun purgeTargetTemps(target: File) {
+        val now = System.currentTimeMillis()
+        target.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.endsWith(".new") && now - f.lastModified() > 10 * 60_000L) f.delete()
+        }
+    }
+
+    /** 清掉上次中断留下的 .part / 旧包 / 解压残渣（10 分钟内的不动，避免撞上正在进行的更新）。 */
+    private fun purgeStaleCache(cache: File, keep: File? = null) {
+        val now = System.currentTimeMillis()
+        cache.listFiles()?.forEach { f ->
+            if (keep != null && f.name == keep.name) return@forEach
+            val stale = f.isDirectory || f.name.endsWith(".part") || f.name.endsWith(".zip")
+            if (stale && now - f.lastModified() > 10 * 60_000L) f.deleteRecursively()
+        }
+    }
+
     /** 下载并合并一个组件（阻塞，IO 线程）。onStage 的进度负数表示不确定。 */
     fun applyItem(item: Item, onStage: (String, Int) -> Unit): String {
         val spec = spec(item.schemeKey)
@@ -692,7 +713,9 @@ object SchemaUpdater {
         if (!target.isDirectory && !target.mkdirs()) {
             throw IOException("无法创建目录 ${target.absolutePath}（检查文件访问权限）")
         }
-        val cache = File(Launcher.instance.context.cacheDir, "schema_updater").apply { mkdirs() }
+        val cache = cacheDir()
+        purgeStaleCache(cache)
+        purgeTargetTemps(target)
         val zip = File(cache, a.name)
 
         // 大文件（模型 366MB）先确认空间：cache 一份 + 目标一份
@@ -720,6 +743,7 @@ object SchemaUpdater {
         val sha = sha256(zip)
         if (a.sha256.isNotEmpty() && !sha.equals(a.sha256, ignoreCase = true)) {
             zip.delete()
+            File(cache, a.name + ".part").delete()
             throw IOException("SHA256 校验失败：下载不完整或被篡改，已丢弃")
         }
 
@@ -758,6 +782,8 @@ object SchemaUpdater {
         } finally {
             staging.deleteRecursively()
             zip.delete()
+            purgeStaleCache(cache)
+            if (cache.listFiles()?.isEmpty() == true) cache.delete()
         }
     }
 
@@ -842,7 +868,7 @@ object SchemaUpdater {
         ).jsonObject
         val sha = info["commit"]?.jsonObject?.get("sha")?.jsonPrimitive?.contentOrNull
             ?: throw IOException("取不到 rime-luna-pinyin 的 commit")
-        val cache = File(Launcher.instance.context.cacheDir, "schema_updater").apply { mkdirs() }
+        val cache = cacheDir()
         val zip = File(cache, "luna-pinyin.zip")
         download(
             Asset(

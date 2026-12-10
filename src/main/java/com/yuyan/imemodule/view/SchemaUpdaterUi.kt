@@ -183,14 +183,19 @@ object SchemaUpdaterUi {
                 }
             }
             progress.dismiss()
+            // 用户可能在更新中途离开设置页，别往已销毁的 Activity 上弹窗
             result.fold(
-                onSuccess = { showResult(ctx, "更新完成", it) },
-                onFailure = { showResult(ctx, "更新失败", it.message ?: it.javaClass.simpleName) }
+                onSuccess = { runCatching { showResult(ctx, "更新完成", it) } },
+                onFailure = { runCatching { showResult(ctx, "更新失败", it.message ?: it.javaClass.simpleName) } }
             )
         }
     }
 
     private fun showResult(ctx: Context, title: String, text: String) {
+        if (ctx is android.app.Activity && (ctx.isFinishing || ctx.isDestroyed)) {
+            android.widget.Toast.makeText(ctx.applicationContext, "$title：${text.take(160)}", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
         val tv = TextView(ctx).apply {
             this.text = text
             setPadding(ctx.dp(20), ctx.dp(12), ctx.dp(20), ctx.dp(12))
