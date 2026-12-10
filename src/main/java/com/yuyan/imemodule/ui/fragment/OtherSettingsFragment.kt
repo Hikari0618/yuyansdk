@@ -52,6 +52,7 @@ private val switchKeyListener = ManagedPreference.OnChangeListener<Boolean> { _,
 class OtherSettingsFragment: ManagedPreferenceFragment(AppPrefs.getInstance().other){
 
     private var exportTimestamp = System.currentTimeMillis()
+    private var updaterPref: androidx.preference.Preference? = null
     private lateinit var exportLauncher: ActivityResultLauncher<String>
     private lateinit var importLauncher: ActivityResultLauncher<String>
     private lateinit var storagePermissionLauncher: ActivityResultLauncher<String>
@@ -60,6 +61,12 @@ class OtherSettingsFragment: ManagedPreferenceFragment(AppPrefs.getInstance().ot
     override fun onStart() {
         super.onStart()
         imeHideIcon.registerOnChangeListener(switchKeyListener)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 从更新 / 切目录 / 装包回来时，摘要按当前目录重新算一次
+        updaterPref?.summary = SchemaUpdater.summary()
     }
 
     override fun onStop() {
@@ -184,9 +191,18 @@ class OtherSettingsFragment: ManagedPreferenceFragment(AppPrefs.getInstance().ot
             showMirrorDialog(ctx) { mirrorPref.summary = mirrorSummary() }
             true
         }
-        // 方案更新（snout 的 Android 移植：上游 release/仓库归档 → 校验 → 合并 → 部署）
-        screen.addPreference("🔄 方案更新", SchemaUpdater.summary()) {
-            SchemaUpdaterUi.show(this)
+        // 方案更新（摘要要能就地刷新，不能只在页面创建时算一次）
+        val pref = androidx.preference.Preference(ctx).apply {
+            isSingleLineTitle = false
+            isIconSpaceReserved = false
+            title = "🔄 方案更新"
+            summary = SchemaUpdater.summary()
+        }
+        updaterPref = pref
+        screen.addPreference(pref)
+        pref.setOnPreferenceClickListener {
+            SchemaUpdaterUi.show(this) { pref.summary = SchemaUpdater.summary() }
+            true
         }
         // Rime 工作目录：私有目录 / SD 卡直连（同文模式）
         val dirMode = RimeDirMode.mode()

@@ -27,7 +27,7 @@ import splitties.dimensions.dp
 /** 设置页交互：选方案 → 检查 → 勾选 → 下载安装 → 部署（网络/合并逻辑在 [SchemaUpdater]）。 */
 object SchemaUpdaterUi {
 
-    fun show(fragment: Fragment) {
+    fun show(fragment: Fragment, onChanged: () -> Unit = {}) {
         val ctx = fragment.requireContext()
         // 设置为 SD 直连但没有「所有文件访问」时会静默回退私有目录：这里当场再要一次，并把状态说清楚
         val prefSd = RimeDirMode.mode() == RimeDirMode.SDCARD
@@ -53,9 +53,9 @@ object SchemaUpdaterUi {
                     "下载源可在「🌐 更新源（镜像加速）」里开关/改域名。"
             )
             .setNeutralButton("选择方案") { _, _ ->
-                chooseScheme(fragment) { show(fragment) }
+                chooseScheme(fragment) { show(fragment, onChanged) }
             }
-            .setPositiveButton("检查更新") { _, _ -> check(fragment, spec.key) }
+            .setPositiveButton("检查更新") { _, _ -> check(fragment, spec.key, onChanged) }
             .setNegativeButton("取消", null)
             .show()
     }
@@ -75,22 +75,22 @@ object SchemaUpdaterUi {
             .show()
     }
 
-    private fun check(fragment: Fragment, schemeKey: String) {
+    private fun check(fragment: Fragment, schemeKey: String, onChanged: () -> Unit) {
         val ctx = fragment.requireContext()
         fragment.lifecycleScope.withLoadingDialog(ctx, R.string.loading, 0L) {
             val plan = withContext(Dispatchers.IO) { SchemaUpdater.check(schemeKey) }
-            withContext(Dispatchers.Main) { showPlan(fragment, plan) }
+            withContext(Dispatchers.Main) { showPlan(fragment, plan, onChanged) }
         }
     }
 
-    private fun showPlan(fragment: Fragment, plan: SchemaUpdater.Plan) {
+    private fun showPlan(fragment: Fragment, plan: SchemaUpdater.Plan, onChanged: () -> Unit) {
         val ctx = fragment.requireContext()
         if (plan.allFailed) {
             val detail = plan.items.joinToString("\n") { "· ${it.component.label}：${it.error ?: "未知错误"}" }
             AlertDialog.Builder(ctx)
                 .setTitle("检查失败")
                 .setMessage("连不上上游：\n$detail\n\n请检查网络（万象可用 CNB 镜像；其余方案需要能访问 github.com / codeload.github.com）后重试。")
-                .setPositiveButton("重试") { _, _ -> check(fragment, plan.scheme.key) }
+                .setPositiveButton("重试") { _, _ -> check(fragment, plan.scheme.key, onChanged) }
                 .setNegativeButton("关闭", null)
                 .show()
             return
@@ -156,7 +156,7 @@ object SchemaUpdaterUi {
                 if (chosen.isEmpty()) {
                     android.widget.Toast.makeText(ctx, "没有勾选任何组件", android.widget.Toast.LENGTH_SHORT).show()
                 } else {
-                    startUpdate(fragment, plan, chosen)
+                    startUpdate(fragment, plan, chosen, onChanged)
                 }
             }
         builder.show()
@@ -166,6 +166,7 @@ object SchemaUpdaterUi {
         fragment: Fragment,
         plan: SchemaUpdater.Plan,
         components: Set<SchemaUpdater.Component>,
+        onChanged: () -> Unit,
     ) {
         val ctx = fragment.requireContext()
         val items = plan.items.filter { it.needsUpdate && it.asset != null && it.component in components }
@@ -189,7 +190,10 @@ object SchemaUpdaterUi {
             progress.dismiss()
             // 用户可能在更新中途离开设置页，别往已销毁的 Activity 上弹窗
             result.fold(
-                onSuccess = { runCatching { showResult(ctx, "更新完成", it) } },
+                onSuccess = {
+                    runCatching { showResult(ctx, "更新完成", it) }
+                    onChanged()   // 让设置页那栏摘要立刻显示新版本
+                },
                 onFailure = { runCatching { showResult(ctx, "更新失败", it.message ?: it.javaClass.simpleName) } }
             )
         }

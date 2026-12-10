@@ -661,7 +661,10 @@ object SchemaUpdater {
     }
 
     private fun remoteLabel(a: Asset): String {
-        val date = a.date.replace("T", " ").take(16)
+        // 和「本地」一栏统一成本地时间（之前这里直接截 UTC 字符串，会出现 23:36 vs 15:36）
+        val date = parseIsoTime(a.date)
+            ?.let { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(it)) }
+            ?: a.date.replace("T", " ").take(16)
         return when {
             a.tag.isNotEmpty() && date.isNotEmpty() -> "${a.tag}（$date）"
             a.tag.isNotEmpty() -> a.tag
