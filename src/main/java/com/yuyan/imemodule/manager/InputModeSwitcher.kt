@@ -331,21 +331,14 @@ object InputModeSwitcher {
      */
     fun saveInputMode(newInputMode: Int) {
         mInputMode = newInputMode // 设置新的输入法模式为当前的输入法模式
-        // 拆开量：selectSchema 是 librime 内部（换方案要加载该方案的词典，耗时与方案大小成正比），
-        // updateOption 只是两次 setOption。这样能确认卡顿全在「换方案」、没有 app 侧白花的时间。
+        // 方案加载丢后台线程：键盘布局立刻切，不等方案加载完（懒加载，见 Kernel.initImeSchemaAsync）
         if (isEnglish) {
             // 英语模式用哪个方案是可配置的（键盘菜单 → 切换英语键盘），默认仍是自带的 english
             val id = getInstance().internal.englishSchemaId.getValue()
-            val (sel, opt) = Kernel.initImeSchemaTimed(id)
-            com.yuyan.inputmethod.util.ImeLog.d(
-                "[switch] 中->英 $id  selectSchema=${sel}ms updateOption=${opt}ms 合计=${sel + opt}ms"
-            )
+            Kernel.initImeSchemaAsync(id, "中->英")
         } else {
             val id = getInstance().internal.pinyinModeRime.getValue()
-            val (sel, opt) = Kernel.initImeSchemaTimed(id)
-            com.yuyan.inputmethod.util.ImeLog.d(
-                "[switch] 英->中 $id  selectSchema=${sel}ms updateOption=${opt}ms 合计=${sel + opt}ms"
-            )
+            Kernel.initImeSchemaAsync(id, "英->中")
         }
         if (isChinese || isEnglish) {
             mRecentLauageInputMode = mInputMode

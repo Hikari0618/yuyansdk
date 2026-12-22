@@ -1,40 +1,79 @@
 package com.yuyan.inputmethod.core
 
+import android.os.SystemClock
 import android.view.KeyEvent
 import com.yuyan.imemodule.prefs.AppPrefs
 import com.yuyan.imemodule.service.DecodingInfo
 import com.yuyan.inputmethod.RimeEngine
+import com.yuyan.inputmethod.util.ImeLog
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicInteger
 
 object Kernel {
+
+    // 中英/方案切换：方案加载丢后台线程，键盘布局先切（见 initImeSchemaAsync）
+    private val schemaSwitchExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "yuyan-schema-switch").apply { isDaemon = true }
+    }
+    private val schemaSwitchGen = AtomicInteger(0)
+    @Volatile
+    private var pendingSchemaSwitch: Future<*>? = null
+    @Volatile
+    private var requestedSchema: String = ""
+
+    /** 后台换方案还在跑？（主线程碰引擎前据此决定等还是跳过） */
+    fun isSchemaSwitchPending(): Boolean = pendingSchemaSwitch?.isDone == false
+
+    /** 等后台换方案完成；没在换方案时立即返回。 */
+    fun awaitSchemaSwitch() {
+        val f = pendingSchemaSwitch ?: return
+        pendingSchemaSwitch = null
+        try {
+            f.get()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 中英/方案切换：调用方立刻返回，方案后台加载（键盘布局不等方案加载完） */
+    fun initImeSchemaAsync(schema: String, tag: String) {
+        requestedSchema = schema
+        val gen = schemaSwitchGen.incrementAndGet()
+        pendingSchemaSwitch = schemaSwitchExecutor.submit {
+            // 连续切换时只跑最后一次：已经被新请求取代就跳过这次加载
+            if (gen != schemaSwitchGen.get()) return@submit
+            try {
+                val t0 = SystemClock.elapsedRealtime()
+                RimeEngine.selectSchema(schema)
+                val t1 = SystemClock.elapsedRealtime()
+                nativeUpdateImeOption()
+                val t2 = SystemClock.elapsedRealtime()
+                ImeLog.d("[switch] $tag $schema selectSchema=${t1 - t0}ms updateOption=${t2 - t1}ms（后台）")
+            } catch (t: Throwable) {
+                ImeLog.d("[switch] $tag $schema 后台换方案失败: ${t.message}")
+            }
+        }
+    }
 
     // 初始化输入法
     @Synchronized
     fun initImeSchema(schema: String) {
+        awaitSchemaSwitch()
+        requestedSchema = schema
         RimeEngine.selectSchema(schema)
         nativeUpdateImeOption()
-    }
-
-    /**
-     * 计时版 initImeSchema（给「中英切换卡顿」定位用）。
-     * 返回 (selectSchema 耗时, updateImeOption 耗时)：前者是 librime 换方案（要加载该方案的
-     * 词典，耗时与方案大小成正比），后者只是两次 setOption。分开量才能证明卡顿不在 app 侧。
-     * 必须放在 Kernel 里 —— RimeEngine / nativeUpdateImeOption 只在本类内可见。
-     */
-    fun initImeSchemaTimed(schema: String): Pair<Long, Long> {
-        val t0 = android.os.SystemClock.elapsedRealtime()
-        RimeEngine.selectSchema(schema)
-        val t1 = android.os.SystemClock.elapsedRealtime()
-        nativeUpdateImeOption()
-        val t2 = android.os.SystemClock.elapsedRealtime()
-        return Pair(t1 - t0, t2 - t1)
     }
 
     fun getCurrentRimeSchema(): String {
+        // 后台换方案还没完成：返回目标方案名，不去抢引擎锁（否则主线程要等方案加载完）
+        if (isSchemaSwitchPending()) return requestedSchema
         return RimeEngine.getCurrentRimeSchema()
     }
 
     // 传入一个键码
     fun inputKeyCode(event: KeyEvent) {
+        // 方案切换还没落地就先等它（键盘布局早已切好，只有真要打字时才等）
+        awaitSchemaSwitch()
         RimeEngine.onNormalKey(event)
     }
 
@@ -83,6 +122,7 @@ object Kernel {
 
     // 释放内存
     fun resetIme() {
+        awaitSchemaSwitch()
         RimeEngine.destroy()
         initImeSchema(AppPrefs.getInstance().internal.pinyinModeRime.getValue())
     }

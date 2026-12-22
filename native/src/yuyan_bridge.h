@@ -6,6 +6,7 @@
 #define YUYAN_BRIDGE_H_
 
 #include <string>
+#include <map>
 #include <vector>
 
 namespace yuyan {
@@ -69,6 +70,10 @@ class Engine {
 
   bool SelectSchema(const std::string& schema_id);
   std::string CurrentSchema();
+  // 方案开关（读当前会话的 context option；开关组里的成员名也能读到）
+  bool GetOption(const std::string& name);
+  // 释放切走后缓存的方案会话（键盘收起 / 引擎销毁前调；切回来要重新加载）
+  void ReleaseInactiveSessions();
 
   // 处理按键。mask 语义与旧版一致：软键盘传入 event.action，实际忽略。
   bool ProcessKey(int keycode, int mask);
@@ -134,9 +139,21 @@ class Engine {
   std::string DictName();
   // 整句预览的贪心转换（要求已持有 g_mutex；临时会话按方案缓存，见实现里的说明）
   std::string ConvertRawInput(const std::string& input, const char* schema_id);
+  std::string CurrentSchemaLocked();
+  void DestroyCachedSessionsLocked();
+  void RestoreSchemaAndOptionsLocked(const std::string& schema,
+                                     const std::map<std::string, bool>& options);
 
   bool initialized_ = false;
   unsigned long session_id_ = 0;
+  // 切走后仍保留的方案会话：切回免加载；键盘收起/引擎销毁时释放（每个都是一整套方案）
+  struct CachedSession {
+    unsigned long id = 0;
+    std::string schema;
+  };
+  std::vector<CachedSession> cached_sessions_;
+  // 开关面板改过的 switches 值（内存副本，不依赖 user.yaml 落盘时机）
+  std::map<std::string, bool> saved_options_;
   // 整句预览的临时会话：按方案缓存。建会话 = 再加载一遍整个方案，
   // 每次预览都建一次纯属浪费；常驻成本交给 ReleasePreviewSession() 回收。
   unsigned long preview_session_id_ = 0;

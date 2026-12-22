@@ -109,6 +109,16 @@ object SchemaUpdaterUi {
         val layout = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, 0)
+            if (plan.hasBreaking) {
+                addView(TextView(ctx).apply {
+                    text = "⚠️ 当前更新可能包含结构变更等破坏性更新" +
+                        "（${plan.breakingTags.joinToString("、")}），请你前往发布页查看更新内容，" +
+                        "做好迁移准备后手动更新。"
+                    textSize = 14f
+                    setTextColor(0xFFD32F2F.toInt())
+                    setPadding(0, 0, 0, (12 * density).toInt())
+                })
+            }
             addView(TextView(ctx).apply {
                 text = lines
                 textSize = 14f
@@ -151,7 +161,7 @@ object SchemaUpdaterUi {
             .setTitle(plan.scheme.label)
             .setView(ScrollView(ctx).apply { addView(layout) })
             .setNegativeButton("取消", null)
-            .setPositiveButton("开始更新") { _, _ ->
+            .setPositiveButton(if (plan.hasBreaking) "强制更新" else "开始更新") { _, _ ->
                 val chosen = boxes.filterValues { it.isChecked }.keys
                 if (chosen.isEmpty()) {
                     android.widget.Toast.makeText(ctx, "没有勾选任何组件", android.widget.Toast.LENGTH_SHORT).show()

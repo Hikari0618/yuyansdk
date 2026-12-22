@@ -7,6 +7,7 @@ import com.yuyan.imemodule.manager.InputModeSwitcher
 import com.yuyan.imemodule.prefs.AppPrefs
 import com.yuyan.imemodule.utils.StringUtils
 import com.yuyan.inputmethod.core.CandidateListItem
+import com.yuyan.inputmethod.core.Kernel
 import com.yuyan.inputmethod.core.Rime
 import com.yuyan.inputmethod.data.InputKey
 import com.yuyan.inputmethod.data.KeyRecordStack
@@ -21,8 +22,11 @@ import java.util.Locale
 object RimeEngine {
     private val keyRecordStack = KeyRecordStack()
     private var pinyins: Array<String> = emptyArray() // 候选词界面的候选拼音列表
+    @Volatile
     var showCandidates: List<CandidateListItem> = emptyList() // 所有待展示的候选词
+    @Volatile
     var showComposition: String = "" // 候选词上方展示的拼音
+    @Volatile
     var preCommitText: String = "" // 待提交的文字
     /** 引擎拒绝按键（ascii 直输模式 / 方案不认的键）时，该按键应原样上屏的字符。
      *  没有这个回退，英文模式下的按键会被静默丢弃 → 打不出字母。 */
@@ -30,6 +34,12 @@ object RimeEngine {
     private var customPhraseSize: Int = 0 // 自定义引擎候选词长度
     const val MASK_CASE_LOWER = 0
     private var charCase = 0x0000
+    /** 当前联想候选来自方案自身（万象「弹出预测」的空分段），而不是内置标点联想 */
+    @Volatile
+    private var schemaPrediction = false
+    /** 最近一次引擎上屏的文本：判断光标是否还紧跟在这个词后面 */
+    @Volatile
+    private var lastCommitText = ""
     fun init() {
         Rime.getInstance(false)
     }
@@ -37,6 +47,11 @@ object RimeEngine {
     fun selectSchema(mod: String): Boolean {
         keyRecordStack.clear()
         charCase = MASK_CASE_LOWER
+        schemaPrediction = false
+        lastCommitText = ""
+        showCandidates = emptyList()
+        showComposition = ""
+        preCommitText = ""
         Rime.startup(Launcher.instance.context, false)
         return Rime.selectSchema(mod)
     }
@@ -165,6 +180,32 @@ object RimeEngine {
 
     fun predictAssociationWords(text: String) {
         pinyins = emptyArray()
+        // 后台换方案中：新方案上下文未就绪，先不弹联想
+        if (Kernel.isSchemaSwitchPending()) {
+            schemaPrediction = false
+            showCandidates = emptyList()
+            showComposition = ""
+            return
+        }
+        // 方案开了「弹出预测」（万象 v18.3+）：候选由方案的空分段给出，内置标点联想避让
+        if (isSchemaPopupPredict()) {
+            // onUpdateSelection 只取光标前 10 个字，长词取尾部比对
+            val expected = lastCommitText.takeLast(10)
+            if (expected.isEmpty() || !text.endsWith(expected)) {
+                // 光标不紧跟刚上屏的词：收起方案的联想段
+                schemaPrediction = false
+                showCandidates = emptyList()
+                showComposition = ""
+                Rime.clearComposition()
+                return
+            }
+            val cands = Rime.contextCandidates()
+            schemaPrediction = cands.isNotEmpty()
+            showCandidates = cands.map { CandidateListItem(it.comment, it.text) }
+            showComposition = ""
+            return
+        }
+        schemaPrediction = false
         // ★ 联想和组合是互斥的两个状态。用户移动光标（点别处/方向键）时，引擎里可能
         //   还留着上一次的组合串（preedit）。只把界面切到联想、不清引擎的话，下一键
         //   processKey 会在旧组合后面接着长 —— 用户实测：待编辑区消失、出现预测词，
@@ -184,8 +225,27 @@ object RimeEngine {
         }
     }
 
+    /** 方案是否处于「弹出预测」档（万象三态开关：关闭预测 / 上下文调频 / 弹出预测） */
+    private var lastPopupPredictLogged = -1
+    private fun isSchemaPopupPredict(): Boolean {
+        val v = runCatching { Rime.getRimeOption("user_predict_post") }.getOrDefault(false)
+        val iv = if (v) 1 else 0
+        if (iv != lastPopupPredictLogged) {
+            lastPopupPredictLogged = iv
+            ImeLog.d("[predict] 弹出预测开关=$iv")
+        }
+        return v
+    }
+
     fun selectAssociation(index: Int) {
         val indexReal = index - customPhraseSize
+        if (schemaPrediction) {
+            // 方案预测候选挂在空分段上：走引擎选词（提交并触发下一轮预测）
+            Rime.selectCandidate(indexReal)
+            val committed = updateCandidatesOrCommitText()
+            preCommitText = committed ?: (showCandidates.getOrNull(indexReal)?.text ?: "")
+            return
+        }
         Rime.chooseAssociate(indexReal)
         updateCandidatesOrCommitText()
         preCommitText = showCandidates.getOrNull(indexReal)?.text?:""
@@ -196,8 +256,11 @@ object RimeEngine {
         pinyins = emptyArray()
         showComposition = ""
         preCommitText = ""
+        schemaPrediction = false
+        lastCommitText = ""
         keyRecordStack.clear()
-        Rime.clearComposition()
+        // 后台换方案中别去抢引擎锁（主线程会等方案加载完）
+        if (!Kernel.isSchemaSwitchPending()) Rime.clearComposition()
         if(charCase == KeyEvent.META_SHIFT_ON) charCase = MASK_CASE_LOWER
     }
 
@@ -256,6 +319,7 @@ object RimeEngine {
             } else {
                 preCommitText.lowercase()
             }
+            lastCommitText = preCommitText
             showComposition = ""
             showCandidates = emptyList()
             return preCommitText

@@ -11,18 +11,24 @@ import java.util.LinkedList
 class KeyRecordStack {
     private val keyRecords = ArrayList<InputKey>(20)
 
+    // 后台换方案（Kernel.initImeSchemaAsync）会 clear，和主线程的读写并发，统一加锁
+    @Synchronized
     fun pop(): InputKey? = keyRecords.removeLastOrNull()
 
+    @Synchronized
     fun clear() = keyRecords.clear()
 
+    @Synchronized
     fun isEmpty() = keyRecords.isEmpty()
 
+    @Synchronized
     fun forEachReversed(action: (InputKey) -> Unit) {
         for (i in keyRecords.indices.reversed()) {
             action(keyRecords[i])
         }
     }
 
+    @Synchronized
     fun pushKey(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
         val keyChar = event.unicodeChar

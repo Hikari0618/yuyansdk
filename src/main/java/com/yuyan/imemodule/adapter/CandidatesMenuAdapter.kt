@@ -119,7 +119,7 @@ class CandidatesMenuAdapter(context: Context?) : RecyclerView.Adapter<Candidates
             SkbMenuMode.PinyinWanxiangPro -> rimeValue == CustomConstant.SCHEMA_ZH_WANXIANG_PRO
             SkbMenuMode.PinyinCustom -> rimeValue == data.schemaId
             SkbMenuMode.PinyinStroke -> rimeValue == CustomConstant.SCHEMA_ZH_STROKE
-            SkbMenuMode.LockClipBoard -> CustomConstant.lockClipBoardEnable
+            SkbMenuMode.LockClipBoard -> (KeyboardManager.instance.currentContainer as? ClipBoardContainer)?.isLocked() == true
             SkbMenuMode.TextEdit -> InputModeSwitcher.isTextEditSkb
             else -> false
         }

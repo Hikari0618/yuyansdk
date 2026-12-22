@@ -46,6 +46,8 @@ object RimeDeployUtils {
      */
     fun deploy(): String {
         deployLock.lock()
+        // 后台换方案还在跑就先等它结束（否则会和 deploy 的 destroy/startup 撞车）
+        runCatching { com.yuyan.inputmethod.core.Kernel.awaitSchemaSwitch() }
         // 部署全程要调引擎（destroy/startup/选方案），计入引用，避免中途被 finalize
         com.yuyan.inputmethod.core.Rime.acquire()
         try {
@@ -112,6 +114,18 @@ object RimeDeployUtils {
                 log("⚠ 设置为 SD 卡直连，但没有「所有文件访问」→ 已回退私有目录；授权后再部署即可切回")
             }
             log("公共资源目录: ${RimeWorkspace.sharedDir.absolutePath}")
+            // 安装信息（installation_id / sync_dir）决定用户词典快照放哪儿、跨目录合并能不能对上
+            runCatching {
+                val inst = File(RimeWorkspace.userDir, "installation.yaml")
+                if (inst.isFile) {
+                    val brief = inst.readText().lines()
+                        .filter { it.contains("installation_id") || it.contains("sync_dir") }
+                        .joinToString(" ") { it.trim() }
+                    log("安装信息: ${brief.ifEmpty { "(无 installation_id / sync_dir)" }}")
+                } else {
+                    log("⚠ 用户目录没有 installation.yaml（首次运行，稍后由引擎生成）")
+                }
+            }
             val sdDir = File(RimeWorkspace.SD_RIME_DIR)
             log("${RimeWorkspace.SD_RIME_DIR} 目录存在: ${sdDir.isDirectory}")
             if (sdDir.isDirectory) {

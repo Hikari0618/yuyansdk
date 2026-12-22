@@ -106,6 +106,13 @@ class Rime(fullCheck: Boolean) {
             updateStatus()
         }
 
+        /** 引擎当前上下文里的候选（含方案的空分段联想）；顺带刷新缓存的 context */
+        @JvmStatic
+        fun contextCandidates(): Array<CandidateListItem> {
+            updateContext()
+            return mContext?.candidates ?: arrayOf()
+        }
+
         @JvmStatic
         val isComposing get() = mStatus?.isComposing == true
 
@@ -255,6 +262,10 @@ class Rime(fullCheck: Boolean) {
     /** 释放整句预览的临时会话（等于一整份额外的方案实例），onTrimMemory 时调 */
     @JvmStatic
     external fun releaseRimeCandidatePreviewSession()
+
+        /** 释放切走后缓存的方案会话（键盘收起 / 引擎销毁前调，切回来要重新加载） */
+        @JvmStatic
+        external fun releaseInactiveSchemaSessions()
 
         /** 等部署/同步的维护线程跑完（同步是异步的，不等会打断导出） */
         @JvmStatic

@@ -39,6 +39,8 @@ object RimeSyncUtils {
      */
     fun sync(timeoutMs: Int = 300_000): String {
         if (!loaded) return "❌ librime_sync 不可用"
+        // 后台换方案还在跑就先等它结束（同步会销毁/重建会话）
+        runCatching { com.yuyan.inputmethod.core.Kernel.awaitSchemaSwitch() }
         // 同步要用引擎（维护线程），计入引用：服务已销毁时别让它被提前 finalize
         com.yuyan.inputmethod.core.Rime.acquire()
         return try {
@@ -48,6 +50,8 @@ object RimeSyncUtils {
             val finished = runCatching {
                 com.yuyan.inputmethod.core.Rime.waitForMaintenance(timeoutMs)
             }.getOrDefault(false)
+            // 同步重建了引擎会话（native 已恢复方案和开关）；App 侧候选/按键状态也清一下
+            runCatching { com.yuyan.inputmethod.RimeEngine.reset() }
             if (result) {
                 val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
                 if (!finished) "⚠ 同步未完成（超过 ${timeoutMs / 1000}s）" else "✅ 同步完成 $ts"

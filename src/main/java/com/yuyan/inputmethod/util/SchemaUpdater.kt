@@ -231,6 +231,8 @@ object SchemaUpdater {
         val date: String,
         /** 数据来源：cnb / github（跨源包 hash 不同，不能互相比） */
         val source: String = "",
+        /** release 更新说明（破坏性更新检测用） */
+        val notes: String = "",
     )
 
     data class Item(
@@ -243,9 +245,15 @@ object SchemaUpdater {
         val error: String? = null,
     )
 
-    data class Plan(val scheme: SchemeSpec, val items: List<Item>) {
+    data class Plan(
+        val scheme: SchemeSpec,
+        val items: List<Item>,
+        /** 这次会跨过的上游版本里，更新说明提到「破坏更新」的 tag（空 = 没检测到） */
+        val breakingTags: List<String> = emptyList(),
+    ) {
         val hasUpdatable: Boolean get() = items.any { it.needsUpdate && it.asset != null }
         val allFailed: Boolean get() = items.all { it.asset == null }
+        val hasBreaking: Boolean get() = breakingTags.isNotEmpty()
     }
 
 
@@ -333,7 +341,17 @@ object SchemaUpdater {
                 }
             )
         }
-        return Plan(spec, items)
+        // 方案这次要更新时，看它跨过的上游版本说明里有没有「破坏更新」字样
+        val schemeItem = items.firstOrNull { it.component == Component.SCHEME }
+        val breakingTags = if (schemeItem != null && schemeItem.needsUpdate && schemeItem.asset != null) {
+            runCatching { fetcher.breakingTags(spec, schemeItem.asset.tag) }
+                .onFailure { ImeLog.d("[updater] ${spec.key} 破坏更新检测失败: ${it.message}") }
+                .getOrDefault(emptyList())
+        } else emptyList()
+        if (breakingTags.isNotEmpty()) {
+            ImeLog.d("[updater] ${spec.key} 更新说明含破坏更新：${breakingTags.joinToString(",")}")
+        }
+        return Plan(spec, items, breakingTags)
     }
 
         private fun routes(spec: SchemeSpec): List<UpdaterRoute> {
@@ -371,6 +389,7 @@ object SchemaUpdater {
     /** 单个检查会话的缓存：方案/词库常常来自同一个 release，别请求两遍 */
     private class Fetcher {
         private val releaseLists = HashMap<String, List<JsonObject>>()
+        private val cnbReleaseLists = HashMap<String, List<JsonObject>>()
         private val branchShas = HashMap<String, String>()
 
         fun asset(spec: SchemeSpec, c: Component): Asset {
@@ -469,7 +488,21 @@ object SchemaUpdater {
                 tag = tag,
                 date = a["updated_at"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 source = "cnb",
+                notes = release["body"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             )
+        }
+
+        /** CNB 的 release 列表（破坏更新检测要扫跨过的版本） */
+        private fun cnbReleases(spec: SchemeSpec): List<JsonObject> {
+            val key = "${spec.owner}/${spec.cnbRepo}"
+            cnbReleaseLists[key]?.let { return it }
+            val page = SchemaUpdater.getJson(
+                "${SchemaUpdater.CNB_API}/${spec.owner}/${spec.cnbRepo}/-/releases?page=1",
+                mapOf("Accept" to "application/vnd.cnb.web+json")
+            ).jsonObject
+            val list = page["releases"]?.jsonArray?.map { it.jsonObject } ?: emptyList()
+            cnbReleaseLists[key] = list
+            return list
         }
 
         // —— GitHub（可选走反代前缀） ——
@@ -505,6 +538,7 @@ object SchemaUpdater {
                         tag = r["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                         date = a["updated_at"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                         source = "github",
+                        notes = r["body"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     )
                 }
             }
@@ -539,6 +573,45 @@ object SchemaUpdater {
                 date = "",
                 source = "github",
             )
+        }
+
+        /** 本次会跨过的上游版本（本地之后、到目标 tag）里更新说明提到破坏更新的 tag；拿不到抛错（不挡更新） */
+        fun breakingTags(spec: SchemeSpec, remoteTag: String): List<String> {
+            if (spec.branch != null) return emptyList() // 分支归档没有 release 说明
+            val local = SchemaUpdater.localVersionTag(spec)
+            var lastError: Exception? = null
+            for (route in SchemaUpdater.routes(spec)) {
+                try {
+                    val list: List<JsonObject> = if (route.useCnb) {
+                        cnbReleases(spec)
+                    } else {
+                        releases(spec.owner, spec.repo, route.prefix)
+                    }
+                    val tags = ArrayList<String>()
+                    for (r in list) {
+                        val tag = if (route.useCnb) {
+                            r["tag_ref"]?.jsonPrimitive?.contentOrNull.orEmpty().substringAfterLast('/')
+                        } else {
+                            r["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        }
+                        if (tag.isEmpty() || tag == SchemaUpdater.WX_CNB_ROLLING_TAG) continue
+                        val isTarget = remoteTag.isNotEmpty() && tag == remoteTag
+                        if (!isTarget) {
+                            // 比目标还新的、或没比本地新的，都不是这次会跨过的
+                            if (remoteTag.isNotEmpty() && SchemaUpdater.isNewerTag(tag, remoteTag)) continue
+                            if (local == null || !SchemaUpdater.isNewerTag(tag, local)) continue
+                        }
+                        val body = r["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        if (SchemaUpdater.isBreakingNote(body)) tags.add(tag)
+                    }
+                    return tags
+                } catch (e: Exception) {
+                    lastError = e
+                    val name = if (route.useCnb) "CNB" else route.prefix.ifEmpty { "GitHub" }
+                    ImeLog.d("[updater] $name ${spec.key} 破坏更新检测失败: ${e.message}")
+                }
+            }
+            throw lastError ?: IOException("拿不到更新说明")
         }
     }
 
@@ -602,6 +675,25 @@ object SchemaUpdater {
         val parts = core.split('.')
         val nums = parts.map { it.toIntOrNull() ?: return null }
         return nums
+    }
+
+    /** 上游更新说明里出现这些字样就当作破坏性更新 */
+    private val BREAKING_KEYWORDS = listOf(
+        "破坏更新", "破坏性更新", "破坏性变更", "破坏性", "不兼容", "breaking change", "breaking"
+    )
+
+    private fun isBreakingNote(body: String): Boolean {
+        if (body.isBlank()) return false
+        val lower = body.lowercase(Locale.ROOT)
+        return BREAKING_KEYWORDS.any { lower.contains(it) }
+    }
+
+    /** 本机已装方案的版本号：优先方案自带的 version.txt（万象），否则上次安装记录的 tag */
+    private fun localVersionTag(spec: SchemeSpec): String? {
+        localSchemeVersion(spec)?.let { return it }
+        val tag = records()[recordKey(spec, Component.SCHEME)]?.get("tag")
+            ?.jsonPrimitive?.contentOrNull
+        return tag?.takeIf { it.isNotEmpty() }
     }
 
     private fun keyFileMissing(spec: SchemeSpec, c: Component): Boolean {

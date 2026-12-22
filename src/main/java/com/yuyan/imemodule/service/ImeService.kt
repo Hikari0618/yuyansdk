@@ -62,7 +62,7 @@ class ImeService : InputMethodService() {
             if(value.isNotBlank()) {
                 if(KeyboardManager.instance.currentContainer is ClipBoardContainer
                     && (KeyboardManager.instance.currentContainer as ClipBoardContainer).getMenuMode() == SkbMenuMode.ClipBoard ){
-                    (KeyboardManager.instance.currentContainer as ClipBoardContainer).showClipBoardView(SkbMenuMode.ClipBoard)
+                    (KeyboardManager.instance.currentContainer as ClipBoardContainer).showClipBoardView(SkbMenuMode.ClipBoard, resetLock = false)
                 } else {
                     // 走和新版一致的自定义建议行。
                     // 原来这里是 showSymbols()，那是老的「候选词」机制，和新的建议行不是一套，
@@ -121,6 +121,8 @@ class ImeService : InputMethodService() {
         // 下次长按预览会按需重建，不影响功能。
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             runCatching { com.yuyan.inputmethod.core.Rime.releaseRimeCandidatePreviewSession() }
+            // 切走后缓存的方案会话（中英各一份）也一起还回去
+            runCatching { com.yuyan.inputmethod.core.Rime.releaseInactiveSchemaSessions() }
         }
     }
 
@@ -245,6 +247,8 @@ class ImeService : InputMethodService() {
         removeOnChangedListener(onThemeChangeListener)
         clipboardUpdateContent.unregisterOnChangeListener(clipboardUpdateContentListener)
         // 没有其他使用者时 finalize 引擎；下次弹键盘由 selectSchema 重建
+        // 后台换方案还在跑的话先等它结束，免得 destroy 和它撞车
+        runCatching { com.yuyan.inputmethod.core.Kernel.awaitSchemaSwitch() }
         runCatching { com.yuyan.inputmethod.core.Rime.release() }
     }
 
@@ -618,6 +622,8 @@ class ImeService : InputMethodService() {
         // 键盘收起 = 进后台：整句预览缓存的临时会话等于一整套方案（万象 pro 几十 MB），
         // 此时不放掉就会一直常驻到系统发 onTrimMemory —— 前台输入法可能永远等不到。
         runCatching { com.yuyan.inputmethod.core.Rime.releaseRimeCandidatePreviewSession() }
+        // 切走后缓存的方案会话（中英各一份）也一起释放，下次切回来再重新加载
+        runCatching { com.yuyan.inputmethod.core.Rime.releaseInactiveSchemaSessions() }
         super.onWindowHidden()
     }
 

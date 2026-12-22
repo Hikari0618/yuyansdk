@@ -38,8 +38,10 @@ __attribute__((used)) static const void* const kForceLinkModules[] = {
 #include <chrono>
 #include <cstring>
 #include <malloc.h>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 #include <sys/stat.h>
@@ -60,13 +62,18 @@ bool g_debug_log = false;
 
 void DebugLog(const char* fmt, ...) {
   if (!g_debug_log) return;
-  FILE* f = fopen("/sdcard/yuyan/ime.log", "a");
-  if (!f) return;
   va_list ap;
   va_start(ap, fmt);
-  vfprintf(f, fmt, ap);
+  FILE* f = fopen("/sdcard/yuyan/ime.log", "a");
+  if (f) {
+    vfprintf(f, fmt, ap);
+    fclose(f);
+  }
+#if !defined(__ANDROID__)
+  // host 测试工具没有 /sdcard/yuyan，同步打到 stderr 方便验证
+  vfprintf(stderr, fmt, ap);
+#endif
   va_end(ap);
-  fclose(f);
 }
 
 namespace {
@@ -281,6 +288,132 @@ std::string EscapeKeySequence(const std::string& key) {
   return out;
 }
 
+// 读一个会话里现有的开关（context options）。
+std::map<std::string, bool> ReadSessionOptions(unsigned long session_id) {
+  std::map<std::string, bool> out;
+  if (!session_id) return out;
+  auto session = rime::Service::instance().GetSession(session_id);
+  if (!session) return out;
+  rime::Context* ctx = session->context();
+  if (ctx) out = ctx->options();
+  return out;
+}
+
+// 遍历 schema switches 里的开关名（name: 单开关 / options: 开关组成员）；fn(name, has_reset)
+template <typename Fn>
+void ForEachSwitchOption(rime::Schema* schema, Fn fn) {
+  if (!schema || !schema->config()) return;
+  rime::an<rime::ConfigList> list = schema->config()->GetList("switches");
+  if (!list) return;
+  for (size_t i = 0; i < list->size(); ++i) {
+    rime::an<rime::ConfigMap> item =
+        rime::As<rime::ConfigMap>(list->GetAt(i));
+    if (!item) continue;
+    int rv = -1;
+    rime::an<rime::ConfigValue> reset =
+        rime::As<rime::ConfigValue>(item->Get("reset"));
+    const bool has_reset = reset && reset->GetInt(&rv) && rv >= 0;
+    rime::an<rime::ConfigValue> name =
+        rime::As<rime::ConfigValue>(item->Get("name"));
+    if (name && !name->str().empty()) fn(name->str(), has_reset);
+    rime::an<rime::ConfigList> opts =
+        rime::As<rime::ConfigList>(item->Get("options"));
+    if (opts) {
+      for (size_t k = 0; k < opts->size(); ++k) {
+        rime::an<rime::ConfigValue> v =
+            rime::As<rime::ConfigValue>(opts->GetAt(k));
+        if (v && !v->str().empty()) fn(v->str(), has_reset);
+      }
+    }
+  }
+}
+
+// 把旧会话的开关应用到新会话：带 reset 的与 '_' 临时选项不搬（同 librime 换方案语义）。
+void ApplyOptionsToSession(unsigned long session_id,
+                           const std::map<std::string, bool>& options) {
+  if (!session_id || options.empty()) return;
+  auto session = rime::Service::instance().GetSession(session_id);
+  if (!session) return;
+  rime::Context* ctx = session->context();
+  if (!ctx) return;
+  std::set<std::string> reset_opts;
+  ForEachSwitchOption(session->schema(), [&](const std::string& n, bool has_reset) {
+    if (has_reset) reset_opts.insert(n);
+  });
+  for (const auto& kv : options) {
+    if (kv.first.empty() || kv.first[0] == '_') continue;
+    if (reset_opts.count(kv.first)) continue;
+    ctx->set_option(kv.first, kv.second);
+  }
+}
+
+// 换新会话时把旧会话的开关带过去（librime 同会话换方案时 context options 是保留的）。
+void CarryOverOptions(unsigned long from_id, unsigned long to_id) {
+  ApplyOptionsToSession(to_id, ReadSessionOptions(from_id));
+}
+
+// 开关面板改过的 switches 成员写进 user.yaml 的 var/option/<name> 并记进内存 map，
+// 会话/引擎重建后可回填（万象「弹出预测」user_predict_post 靠这个）。
+void AutoSaveOptionLocked(unsigned long session_id,
+                          const std::string& name,
+                          bool value,
+                          std::map<std::string, bool>* saved) {
+  if (!session_id || name.empty() || name[0] == '_') return;
+  auto session = rime::Service::instance().GetSession(session_id);
+  if (!session) return;
+  bool is_switch = false;
+  ForEachSwitchOption(session->schema(), [&](const std::string& n, bool) {
+    if (n == name) is_switch = true;
+  });
+  if (!is_switch) return;
+  if (saved) (*saved)[name] = value;
+  bool yaml_ok = false;
+  rime::the<rime::Config> user_config(
+      rime::Config::Require("user_config")->Create("user"));
+  if (user_config) {
+    user_config->SetBool("var/option/" + name, value);
+    yaml_ok = user_config->Save();  // 立刻落盘：ConfigData 只在析构时自动保存
+  }
+  DebugLog("[bridge] option %s=%d saved(mem=1 yaml=%d)\n", name.c_str(),
+           value ? 1 : 0, yaml_ok ? 1 : 0);
+}
+
+// 从 user.yaml 的 var/option/* 恢复开关（内存里记过的优先）；带 reset 的也照 saved 回填，
+// 因为能存下的都是用户自己切过的值（万象发布包给 user_predict 组带 reset: 1）。
+void ApplySavedOptionsToSession(unsigned long session_id,
+                                const std::map<std::string, bool>& saved) {
+  if (!session_id) return;
+  auto session = rime::Service::instance().GetSession(session_id);
+  if (!session) return;
+  rime::Context* ctx = session->context();
+  if (!ctx) return;
+  rime::the<rime::Config> user_config(
+      rime::Config::Require("user_config")->Create("user"));
+  int applied = 0;
+  std::string detail;
+  ForEachSwitchOption(session->schema(), [&](const std::string& n, bool has_reset) {
+    bool value = false;
+    bool have = false;
+    if (user_config && user_config->GetBool("var/option/" + n, &value)) {
+      have = true;
+    }
+    auto it = saved.find(n);
+    if (it != saved.end()) {
+      value = it->second;
+      have = true;
+    }
+    if (have) {
+      ctx->set_option(n, value);
+      ++applied;
+      detail += " ";
+      detail += n;
+      detail += value ? "=1" : "=0";
+    }
+  });
+  DebugLog("[bridge] saved options applied=%d (user_predict_post=%d)%s\n", applied,
+           ctx->get_option("user_predict_post") ? 1 : 0, detail.c_str());
+}
+
 }  // namespace
 
 Engine& Engine::Instance() {
@@ -331,6 +464,7 @@ void Engine::Startup(const std::string& shared_dir,
         preview_session_id_ = 0;
       }
       preview_schema_.clear();
+      DestroyCachedSessionsLocked();
       ResetPaging();
     }
   }
@@ -366,6 +500,7 @@ void Engine::Shutdown() {
     preview_session_id_ = 0;
   }
   preview_schema_.clear();
+  DestroyCachedSessionsLocked();
   rime()->finalize();
   initialized_ = false;
   ResetAssociateCache();
@@ -385,6 +520,8 @@ void Engine::EnsureSession() {
     session_id_ = rime()->create_session();
     ResetPaging();
     DebugLog("[bridge] session created id=%d\n", (int)session_id_);
+    // 新会话按 previously_selected_schema 自动恢复方案，但 InitializeOptions 只设 reset 开关
+    ApplySavedOptionsToSession(session_id_, saved_options_);
   }
 }
 
@@ -394,22 +531,107 @@ void Engine::ResetPaging() {
 }
 
 bool Engine::SelectSchema(const std::string& schema_id) {
+  if (schema_id.empty()) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   EnsureSession();
   if (!session_id_) return false;
+  const std::string cur = CurrentSchemaLocked();
+  if (cur == schema_id) {
+    // 会话已自动恢复成同名方案时也要回填开关（否则重建会话后弹出预测丢失）
+    ApplySavedOptionsToSession(session_id_, saved_options_);
+    ResetPaging();
+    return true;
+  }
+  // 1) 切走的方案还在缓存里 → 直接换回会话（免加载词典/lua）
+  for (auto it = cached_sessions_.begin(); it != cached_sessions_.end(); ++it) {
+    if (it->schema != schema_id) continue;
+    const unsigned long target = it->id;
+    cached_sessions_.erase(it);
+    if (!cur.empty()) {
+      // 切走前清掉旧会话的残余组合，切回来是干净状态
+      if (rime()->clear_composition) rime()->clear_composition(session_id_);
+      cached_sessions_.push_back({session_id_, cur});
+    } else if (session_id_) {
+      rime()->destroy_session(session_id_);
+    }
+    session_id_ = target;
+    ResetPaging();
+    pending_commit_.clear();
+    DebugLog("[bridge] select schema %s from cache\n", schema_id.c_str());
+    return true;
+  }
+  // 2) 没缓存：新建会话加载目标方案；旧会话放进缓存，开关随新会话带过去
+  RimeSessionId new_id = rime()->create_session();
+  if (!new_id) return false;
+  const bool ok = rime()->select_schema(new_id, schema_id.c_str()) != 0;
+  if (!ok) {
+    rime()->destroy_session(new_id);
+    return false;
+  }
+  // 先从 user.yaml 恢复这个方案上次保存的开关，再用当前会话的开关覆盖（当前会话里刚改的优先）
+  ApplySavedOptionsToSession(new_id, saved_options_);
+  CarryOverOptions(session_id_, new_id);
+  if (!cur.empty()) {
+    if (rime()->clear_composition) rime()->clear_composition(session_id_);
+    cached_sessions_.push_back({session_id_, cur});
+    // 最多留 2 个缓存会话：切多了别无限堆内存
+    while (cached_sessions_.size() > 2) {
+      if (cached_sessions_.front().id)
+        rime()->destroy_session(cached_sessions_.front().id);
+      cached_sessions_.erase(cached_sessions_.begin());
+    }
+  } else if (session_id_) {
+    rime()->destroy_session(session_id_);
+  }
+  session_id_ = new_id;
   ResetPaging();
-  return rime()->select_schema(session_id_, schema_id.c_str()) != 0;
+  pending_commit_.clear();
+  DebugLog("[bridge] select schema %s loaded (cached=%zu)\n", schema_id.c_str(),
+           cached_sessions_.size());
+  return true;
 }
 
-std::string Engine::CurrentSchema() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  EnsureSession();
+std::string Engine::CurrentSchemaLocked() {
   if (!session_id_) return "";
   char buffer[256] = {0};
   if (rime()->get_current_schema(session_id_, buffer, sizeof(buffer))) {
     return buffer;
   }
   return "";
+}
+
+std::string Engine::CurrentSchema() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  EnsureSession();
+  return CurrentSchemaLocked();
+}
+
+bool Engine::GetOption(const std::string& name) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  EnsureSession();
+  if (!session_id_) return false;
+  rime::an<rime::Session> session =
+      rime::Service::instance().GetSession(session_id_);
+  if (!session) return false;
+  rime::Context* ctx = session->context();
+  return ctx && ctx->get_option(name);
+}
+
+void Engine::DestroyCachedSessionsLocked() {
+  if (cached_sessions_.empty()) return;
+  for (const auto& c : cached_sessions_) {
+    if (c.id) rime()->destroy_session(c.id);
+  }
+  DebugLog("[bridge] release %zu cached schema session(s)\n",
+           cached_sessions_.size());
+  cached_sessions_.clear();
+  PurgeNativeHeap();
+}
+
+void Engine::ReleaseInactiveSessions() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!initialized_) return;
+  DestroyCachedSessionsLocked();
 }
 
 bool Engine::ProcessKey(int keycode, int mask) {
@@ -555,7 +777,13 @@ void Engine::SetOption(const std::string& name, bool value) {
   std::lock_guard<std::mutex> lock(g_mutex);
   EnsureSession();
   if (!session_id_) return;
+  bool old = false;
+  if (auto s = rime::Service::instance().GetSession(session_id_)) {
+    if (s->context()) old = s->context()->get_option(name);
+  }
   rime()->set_option(session_id_, name.c_str(), value ? True : False);
+  // 只有值真的变了才写 user.yaml（避免每次切方案 nativeUpdateImeOption 都写盘）
+  if (old != value) AutoSaveOptionLocked(session_id_, name, value, &saved_options_);
 }
 
 void Engine::SetOptionGroup(const std::string& options, int index) {
@@ -577,7 +805,12 @@ void Engine::SetOptionGroup(const std::string& options, int index) {
   for (size_t i = 0; i < items.size(); ++i) {
     bool on = static_cast<int>(i) == index;
     DebugLog("[switches] group %s -> %s\n", items[i].c_str(), on ? "1" : "0");
+    bool old = false;
+    if (auto s = rime::Service::instance().GetSession(session_id_)) {
+      if (s->context()) old = s->context()->get_option(items[i]);
+    }
     rime()->set_option(session_id_, items[i].c_str(), on ? True : False);
+    if (old != on) AutoSaveOptionLocked(session_id_, items[i], on, &saved_options_);
   }
 }
 
@@ -745,7 +978,12 @@ std::string Engine::Version() {
 void Engine::CleanupStaleSessions() {
   std::lock_guard<std::mutex> lock(g_mutex);
   auto* api = rime();
-  if (api && api->cleanup_stale_sessions) api->cleanup_stale_sessions();
+  if (!api || !api->cleanup_stale_sessions) return;
+  // 缓存里的方案会话不是「僵尸」：先刷一下活跃时间，免得被当残留会话清掉
+  for (const auto& c : cached_sessions_) {
+    if (c.id) rime::Service::instance().GetSession(c.id);
+  }
+  api->cleanup_stale_sessions();
 }
 
 // 预选候选：只改 Composition 里的 selected_index（librime 的 Highlight 不置 kSelected），
@@ -991,10 +1229,15 @@ bool Engine::SelectAssociate(int index) {
 bool Engine::SyncUserData() {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (!initialized_) return false;
+  // 同步要销毁/重建会话：记住当前方案和开关，结束时恢复（否则无方案/开关回默认）
+  const std::string schema_before = CurrentSchemaLocked();
+  const std::map<std::string, bool> options_before =
+      ReadSessionOptions(session_id_);
   if (session_id_) {
     rime()->destroy_session(session_id_);
     session_id_ = 0;
   }
+  DestroyCachedSessionsLocked();  // 快照合并后词典变了，缓存会话过期
   // 同步执行部署任务（installation_update 重建 sync 目录信息、
   // backup_config_files 备份配置、user_dict_sync 导出+合并用户词典快照）
   bool ok = rime()->run_task("installation_update") != 0;
@@ -1002,21 +1245,40 @@ bool Engine::SyncUserData() {
   ok = (rime()->run_task("user_dict_sync") != 0) && ok;
   ResetAssociateCache();  // 用户词典快照被合并，旧缓存必须失效
   EnsureSession();
+  RestoreSchemaAndOptionsLocked(schema_before, options_before);
   return ok;
 }
 
 bool Engine::DeployWorkspace() {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (!initialized_) return false;
+  const std::string schema_before = CurrentSchemaLocked();
+  const std::map<std::string, bool> options_before =
+      ReadSessionOptions(session_id_);
   if (session_id_) {
     rime()->destroy_session(session_id_);
     session_id_ = 0;
   }
+  // 重新部署后旧方案会话里的词典/配置都过期了
+  DestroyCachedSessionsLocked();
   Bool ok = rime()->deploy();
   ResetAssociateCache();  // 词典已被重新编译，旧缓存必须失效
   EnsureSession();
+  RestoreSchemaAndOptionsLocked(schema_before, options_before);
   ResetPaging();
   return ok != 0;
+}
+
+// 会话重建（同步/部署）后选回原方案并带回开关；要求已持有 g_mutex。
+void Engine::RestoreSchemaAndOptionsLocked(
+    const std::string& schema,
+    const std::map<std::string, bool>& options) {
+  if (!session_id_) return;
+  if (!schema.empty() && schema != ".default") {
+    rime()->select_schema(session_id_, schema.c_str());
+  }
+  ApplySavedOptionsToSession(session_id_, saved_options_);
+  ApplyOptionsToSession(session_id_, options);
 }
 
 void Engine::SetPageSize(int page_size) {

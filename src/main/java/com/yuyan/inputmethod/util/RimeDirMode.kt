@@ -65,10 +65,32 @@ object RimeDirMode {
             if (!r.startsWith("✅")) return SwitchResult.SYNC_INCOMPLETE
         }
         // 2) 关引擎、搬用户数据、切目录
+        runCatching { com.yuyan.inputmethod.core.Kernel.awaitSchemaSwitch() }
         Rime.destroy()   // 先关引擎，释放 LevelDB 用户词典
         migrateUserData(File(oldPath), File(newPath))
+        // 两目录必须共用同一份 installation.yaml：切换前的快照按旧 sync_dir 导出，
+        // 目标目录若留着旧的 sync_dir/id，部署后的同步就读不到快照、合并失效
+        unifyInstallationYaml(File(oldPath), File(newPath))
         CustomConstant.RIME_DICT_PATH = newPath
         return SwitchResult.OK
+    }
+
+    /** 把当前目录的 installation.yaml 覆盖到目标目录，保证两个目录共用同一个 sync_dir / installation_id */
+    private fun unifyInstallationYaml(from: File, to: File) {
+        val src = File(from, "installation.yaml")
+        if (!src.isFile) return
+        runCatching {
+            to.mkdirs()
+            val dst = File(to, "installation.yaml")
+            val newText = src.readText()
+            val oldText = if (dst.isFile) dst.readText() else ""
+            if (oldText == newText) return@runCatching
+            dst.writeText(newText)
+            fun brief(t: String) = t.lines()
+                .filter { it.contains("installation_id") || it.contains("sync_dir") }
+                .joinToString(" ") { it.trim() }
+            ImeLog.d("[dir] installation.yaml 统一：旧=${brief(oldText)} 新=${brief(newText)}")
+        }
     }
 
     /**

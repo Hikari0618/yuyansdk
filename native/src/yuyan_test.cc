@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <chrono>
+#include <sstream>
 #include <thread>
 #include <memory>
 #include <string>
@@ -41,10 +42,10 @@ static int GenReverse(const std::string& user_dir, const std::string& dict_name)
     auto e = iter.Peek();
     if (e && e->code.size() == 1) {
       auto& page = vocab[(int)e->code[0]];
-      auto se = rime::New<rime::ShortDictEntry>();
-      se->text = e->text;
-      se->code = e->code;
-      se->weight = e->weight;
+      rime::ShortDictEntry se;
+      se.text = e->text;
+      se.code = e->code;
+      se.weight = e->weight;
       page.entries.push_back(se);
     }
     total++;
@@ -120,6 +121,8 @@ int main(int argc, char** argv) {
   int select2 = -1;
   std::string setopt;
   std::string setopt_on;
+  std::vector<std::string> opt_before;
+  std::string seq;
   bool print_schemas = false;
   std::string set_schemas;
 
@@ -136,6 +139,8 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--forget") && i + 1 < argc) forget = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--setopt") && i + 1 < argc) setopt = argv[++i];
     else if (!strcmp(argv[i], "--setopt-on") && i + 1 < argc) setopt_on = argv[++i];
+    else if (!strcmp(argv[i], "--opt") && i + 1 < argc) opt_before.push_back(argv[++i]);
+    else if (!strcmp(argv[i], "--seq") && i + 1 < argc) seq = argv[++i];
     else if (!strcmp(argv[i], "--gen-reverse") && i + 1 < argc) gen_reverse = argv[++i];
     else if (!strcmp(argv[i], "--bench-assoc") && i + 1 < argc) bench_assoc = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--idle") && i + 1 < argc) idle_seconds = atoi(argv[++i]);
@@ -144,6 +149,7 @@ int main(int argc, char** argv) {
   }
 
   yuyan::Engine& engine = yuyan::Engine::Instance();
+  yuyan::g_debug_log = true;  // host 测试：DebugLog 走 stderr
   engine.Startup(user_dir, user_dir, deploy);
   if (deploy) {
     printf("[deploy] done\n");
@@ -189,6 +195,76 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (page > 0) engine.SetPageSize(page);
+
+  // 打字前先开的开关（--opt 可重复）
+  for (const auto& o : opt_before) {
+    engine.SetOption(o, true);
+    printf("[opt] %s=true\n", o.c_str());
+  }
+
+  // --seq 按顺序执行多步：type:xxx / select:N / opt:name / ctx（逗号分隔）
+  if (!seq.empty()) {
+    std::stringstream ss(seq);
+    std::string step;
+    while (std::getline(ss, step, ',')) {
+      auto colon = step.find(':');
+      std::string cmd = step.substr(0, colon);
+      std::string arg = colon == std::string::npos ? "" : step.substr(colon + 1);
+      if (cmd == "type") {
+        for (char c : arg) {
+          engine.ProcessKey(static_cast<unsigned char>(c), 0);
+          CheckCommit();
+        }
+        printf("[step] type '%s'\n", arg.c_str());
+        PrintContext();
+      } else if (cmd == "select") {
+        int idx = atoi(arg.c_str());
+        engine.SelectCandidate(idx);
+        CheckCommit();
+        printf("[step] select %d\n", idx);
+        PrintContext();
+      } else if (cmd == "opt") {
+        engine.SetOption(arg, true);
+        printf("[step] opt %s=true\n", arg.c_str());
+      } else if (cmd == "group") {
+        // group:<a+b+c+index> —— 用 '+' 代替逗号（seq 本身按逗号分段），最后一段是 index
+        auto plus = arg.rfind('+');
+        if (plus != std::string::npos) {
+          std::string opts = arg.substr(0, plus);
+          for (auto& c : opts) if (c == '+') c = ',';
+          int idx = atoi(arg.substr(plus + 1).c_str());
+          engine.SetOptionGroup(opts, idx);
+          printf("[step] group %s -> %d\n", opts.c_str(), idx);
+        }
+      } else if (cmd == "sync") {
+        bool ok = engine.SyncUserData();
+        printf("[step] sync -> %d\n", ok ? 1 : 0);
+        PrintStatus();
+      } else if (cmd == "deployworkspace") {
+        bool ok = engine.DeployWorkspace();
+        printf("[step] deployworkspace -> %d\n", ok ? 1 : 0);
+        PrintStatus();
+      } else if (cmd == "ctx") {
+        PrintContext();
+      } else if (cmd == "forget") {
+        int idx = atoi(arg.c_str());
+        bool ok = engine.DeleteCandidate(idx);
+        printf("[step] forget %d -> %d\n", idx, ok ? 1 : 0);
+      } else if (cmd == "release") {
+        engine.ReleaseInactiveSessions();
+        printf("[step] release inactive sessions\n");
+      } else if (cmd == "schema") {
+        bool ok = engine.SelectSchema(arg);
+        printf("[step] schema %s -> %d\n", arg.c_str(), ok ? 1 : 0);
+        PrintStatus();
+        PrintContext();
+      } else if (cmd == "optq") {
+        printf("[step] option %s = %d\n", arg.c_str(),
+               engine.GetOption(arg) ? 1 : 0);
+      }
+    }
+    return 0;
+  }
 
   for (char c : type_keys) {
     engine.ProcessKey(static_cast<unsigned char>(c), 0);

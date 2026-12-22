@@ -55,6 +55,8 @@ class ClipBoardContainer(context: Context, inputView: InputView) : BaseContainer
     private val mRVSymbolsView: SwipeRecyclerView = SwipeRecyclerView(context)
     private var mTVLable: TextView? = null
     private var itemMode:SkbMenuMode? = null
+    /** 选中条目后不自动切回键盘（锁定），跟容器绑定，换界面/重新进入时重置 */
+    private var locked = false
     // 容器按 KeyboardType 缓存复用，切走/回来不会重建视图。重新可见时的自动刷新用它去重，
     // 避免与显式刷新（SettingsMenuClick 里的 showClipBoardView）在同一帧里连刷两次导致列表闪烁。
     private var pendingRefreshOnShow = false
@@ -80,8 +82,8 @@ class ClipBoardContainer(context: Context, inputView: InputView) : BaseContainer
     /**
      * 显示候选词界面 , 点击候选词时执行
      */
-    fun showClipBoardView(item: SkbMenuMode) {
-        CustomConstant.lockClipBoardEnable = false
+    fun showClipBoardView(item: SkbMenuMode, resetLock: Boolean = false) {
+        if (resetLock) locked = false
         itemMode = item
         // 显式刷新一到，就撤掉「重新可见自动刷新」的标记，保证一帧只刷一次（见 scheduleRefreshOnShow）
         pendingRefreshOnShow = false
@@ -124,7 +126,7 @@ class ClipBoardContainer(context: Context, inputView: InputView) : BaseContainer
         }
         mRVSymbolsView.setOnItemClickListener{ _: View?, position: Int ->
             inputView.responseLongKeyEvent(Pair(PopupMenuMode.Text, copyContents[position].content))
-            if(!CustomConstant.lockClipBoardEnable)KeyboardManager.instance.switchKeyboard()
+            if(!locked)KeyboardManager.instance.switchKeyboard()
         }
         mRVSymbolsView.setSwipeMenuCreator{ _: SwipeMenu, rightMenu: SwipeMenu, position: Int ->
             val topItem = SwipeMenuItem(mContext).apply {
@@ -318,5 +320,10 @@ class ClipBoardContainer(context: Context, inputView: InputView) : BaseContainer
     }
     fun getMenuMode():SkbMenuMode? {
        return itemMode
+    }
+
+    fun isLocked(): Boolean = locked
+    fun toggleLock() {
+        locked = !locked
     }
 }
